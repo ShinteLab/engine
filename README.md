@@ -13,7 +13,7 @@
 
 - _samples/giveup.go すぐ投了するエンジン
 - _samples/move.go 可能な手をランダムで動作するエンジン
-- _samples/check.go 王手を回避するエンジン
+- _samples/checkmate.go 王手を回避するエンジン
 - _samples/thinking.go 3階層の予測を行うエンジン
 
 # 必須な機能
