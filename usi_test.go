@@ -443,12 +443,18 @@ func TestUSIStopAfterPreviousSearchFinishes(t *testing.T) {
 			send(tc.first)
 			first := waitSearch(t, en)
 
-			//2本目の go が前の探索をキャンセルする
+			//2本目の go が前の探索をキャンセルする。2本目は前の探索が
+			//応答を送り終えてから始まる
 			send(tc.second)
-			second := waitSearch(t, en)
+			select {
+			case <-first.ctx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatalf("second go did not cancel the first search (%s)", tc.first)
+			}
 
 			close(first.release)
 			expectResponse(t, readLine, tc.first)
+			second := waitSearch(t, en)
 
 			//応答の送出後に走る前の探索の後片付けを待つ。
 			//正しい実装なら後片付けがいつ走っても結果は変わらないので、

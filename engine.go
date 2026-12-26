@@ -2,6 +2,8 @@ package shogi
 
 import "context"
 
+// USI のエンジン。
+// GetBest がエラーや (nil, nil) を返すと、USI では bestmove resign になる。
 type Engine interface {
 	GetName() string
 	GetVersion() string
@@ -20,6 +22,8 @@ type Info struct {
 
 // ctx によるキャンセル・info 通知に対応した拡張エンジンインターフェース。
 // 実装していれば usi.go の go ハンドラがこちらを優先して使う。
+// ctx がキャンセルされた(stop など)場合も、その時点の手を返すこと。
+// エラーや (nil, nil) を返すと、USI では bestmove resign になる。
 type ContextEngine interface {
 	Engine
 	GetBestContext(ctx context.Context, b *Board, info func(Info)) (*Action, error)

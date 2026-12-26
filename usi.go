@@ -26,6 +26,10 @@ type USI struct {
 
 	options map[string]string
 
+	//Start が動いている間だけ生きる。探索の ctx は全部これの子
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	mu      sync.Mutex
 	current *searchHandle //今動いている探索。探索中でなければ nil
 }
@@ -33,6 +37,7 @@ type USI struct {
 // searchHandle は実行中の探索 1 回分を指す。
 type searchHandle struct {
 	cancel context.CancelFunc
+	done   chan struct{} //この探索が応答を送り終えたら閉じる
 }
 
 func NewUSI(out io.Writer, in io.Reader, en Engine) *USI {
@@ -44,6 +49,7 @@ func NewUSI(out io.Writer, in io.Reader, en Engine) *USI {
 	inst.recv = bufio.NewScanner(in)
 	inst.engine = en
 	inst.options = make(map[string]string)
+	inst.ctx, inst.cancel = context.WithCancel(context.Background())
 	return &inst
 }
 
@@ -53,7 +59,11 @@ func (usi *USI) Start() error {
 
 	logger().Info("usi start")
 
-	quit := make(chan error)
+	//Start が先に抜けても読む側のゴルーチンが止まらないようにバッファを持たせる
+	quit := make(chan error, 1)
+
+	//抜けたら探索を全部キャンセルする
+	defer usi.cancel()
 
 	defer func() {
 		err := recover()
@@ -67,6 +77,7 @@ func (usi *USI) Start() error {
 			err := usi.Wait()
 			if err != nil {
 				quit <- err
+				return
 			}
 		}
 	}()
@@ -77,7 +88,9 @@ func (usi *USI) Start() error {
 		case cmd := <-usi.sender:
 			err := usi.sendCommand(cmd)
 			if err != nil {
-				quit <- err
+				//quit を受けるのはこのループ自身なので、送らずにここで抜ける
+				logger().Error(fmt.Sprintf("%+v", err))
+				return xerrors.Errorf("sendCommand() error: %w", err)
 			}
 		case err := <-quit:
 			if errors.Is(err, Quit) {
@@ -98,10 +111,6 @@ func (usi *USI) Wait() error {
 		return xerrors.Errorf("usi.wait() error: %w", err)
 	}
 
-	if line == "" && err == nil {
-		return fmt.Errorf("EOF error")
-	}
-
 	logger().Debug(fmt.Sprintf("USER> [%s]", line))
 
 	//strings.Fields は連続する空白・前後の余分な空白を無視してトークン化する。
@@ -118,6 +127,14 @@ func (usi *USI) Wait() error {
 	}
 
 	return usi.run(cmd, args...)
+}
+
+// 応答 1 行を Start のループへ渡す。Start が抜けた後は受ける側がいないので捨てる。
+func (usi *USI) send(line string) {
+	select {
+	case usi.sender <- line:
+	case <-usi.ctx.Done():
+	}
 }
 
 func (usi *USI) sendCommand(cmd string) error {
@@ -178,22 +195,26 @@ func (usi *USI) run(cmd string, args ...string) error {
 func (usi *USI) wait() (string, error) {
 	ok := usi.recv.Scan()
 	if !ok {
-		return "", usi.recv.Err()
+		//Scanner は入力の終わりではエラーを返さないので io.EOF にする
+		if err := usi.recv.Err(); err != nil {
+			return "", err
+		}
+		return "", io.EOF
 	}
 	return usi.recv.Text(), nil
 }
 
 func (usi *USI) sendInformation() error {
 
-	usi.sender <- "id name " + usi.engine.GetName()
-	usi.sender <- "id author " + usi.engine.GetAuthor()
-	usi.sender <- "usiok"
+	usi.send("id name " + usi.engine.GetName())
+	usi.send("id author " + usi.engine.GetAuthor())
+	usi.send("usiok")
 
 	return nil
 }
 
 func (usi *USI) sendReady() error {
-	usi.sender <- "readyok"
+	usi.send("readyok")
 	return nil
 }
 
@@ -265,20 +286,61 @@ func (usi *USI) stopSearch() {
 	}
 }
 
-// 開始する探索を、今動いている探索として登録する。
-func (usi *USI) beginSearch(cancel context.CancelFunc) *searchHandle {
-	h := &searchHandle{cancel: cancel}
+// 探索を開始する。search は応答の 1 行を返す。
+//
+// 前の探索があればキャンセルし、その応答が送られるのを待ってから search を呼ぶ。
+// 応答は go 1 回に 1 つ、go を受けた順に返す(打ち切った探索の応答も捨てない)。
+//
+// 待つのは新しいゴルーチンの中で、コマンドを読む側では待たない。
+// 読む側が止まると stop / quit / isready が効かなくなるため。
+// 持ち時間(limit。0 以下は無制限)は go を受け取った時から数える。
+// 相手の時計は順番を待っている間も進むので、待った分だけ探索が短くなる。
+func (usi *USI) startSearch(limit time.Duration, search func(ctx context.Context) string) {
+
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if limit > 0 {
+		ctx, cancel = context.WithTimeout(usi.ctx, limit)
+	} else {
+		ctx, cancel = context.WithCancel(usi.ctx)
+	}
+
+	h := &searchHandle{cancel: cancel, done: make(chan struct{})}
+
 	usi.mu.Lock()
+	//prev は h に持たせない(終わった探索が鎖になって残らないようにする)
+	prev := usi.current
 	usi.current = h
 	usi.mu.Unlock()
-	return h
+
+	if prev != nil {
+		prev.cancel()
+	}
+
+	go func() {
+		defer usi.endSearch(h)
+
+		if prev != nil {
+			select {
+			case <-prev.done:
+			case <-usi.ctx.Done():
+			}
+		}
+		//Start が抜けた後は探索しない
+		if usi.ctx.Err() != nil {
+			return
+		}
+
+		usi.send(search(ctx))
+	}()
 }
 
 // 終わった探索 h を後片付けする。
 //
-// current は自分を指しているときだけ nil に戻す。相手は bestmove を受けると
-// すぐ次の go を送ってくるので、この後片付けより先に次の探索が登録されうる。
+// current は自分を指しているときだけ nil に戻す。次の go は前の探索が
+// 終わる前にも届くので、この後片付けより先に次の探索が登録されうる。
 // 無条件に消すと次の探索に stop が効かなくなる。
+// done は最後に閉じて、順番を待っている次の探索を始めさせる。
 func (usi *USI) endSearch(h *searchHandle) {
 	usi.mu.Lock()
 	if usi.current == h {
@@ -286,80 +348,75 @@ func (usi *USI) endSearch(h *searchHandle) {
 	}
 	usi.mu.Unlock()
 	h.cancel()
+	close(h.done)
 }
 
-// go コマンドを処理する。既に探索中なら前の探索をキャンセルしてから
-// 新しい探索を開始する。
+// go コマンドを処理する。既に探索中なら前の探索をキャンセルし、
+// その bestmove を送ってから新しい探索を開始する(startSearch)。
 //
-// engine が ContextEngine を実装していれば非同期(goroutine)に
-// GetBestContext を実行し、info コールバックを usi.sender へ転送する。
-// bestmove は探索完了時に送出する。
-// 従来の Engine のみ実装している場合は同期的に GetBest を呼ぶ
+// 探索は非同期(goroutine)に実行し、bestmove は探索完了時に送出する。
+// engine が ContextEngine を実装していれば GetBestContext を呼び、
+// info コールバックを出力へ転送する。
+// 従来の Engine のみ実装している場合は GetBest を呼ぶ
 // (stop によるキャンセルは効かない)。
 func (usi *USI) goCommand(args []string) error {
-
-	//前の探索が残っていればキャンセルしてから開始する
-	usi.stopSearch()
 
 	if usi.nowBoard == nil {
 		return fmt.Errorf("go error: position is not set")
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	limit := parseGoTime(args, usi.nowBoard.Turn())
 
-	movetime := parseGoTime(args, usi.nowBoard.Turn())
-	if movetime > 0 {
-		ctx, cancel = context.WithTimeout(ctx, movetime)
-	}
+	//探索は DoMove/UndoMove で盤を直接動かすのでコピーを渡す。
+	//nowBoard は次の go でも手番の読み取りなどに使う。
+	board := usi.nowBoard.Copy()
 
-	h := usi.beginSearch(cancel)
-
-	board := usi.nowBoard
-
-	go func() {
-		defer usi.endSearch(h)
+	usi.startSearch(limit, func(ctx context.Context) string {
 
 		var action *Action
 		var err error
 
 		if ce, ok := usi.engine.(ContextEngine); ok {
 			action, err = ce.GetBestContext(ctx, board, func(info Info) {
-				usi.sender <- formatInfo(info)
+				usi.send(formatInfo(info))
 			})
 		} else {
 			action, err = usi.engine.GetBest(board)
 		}
 
+		//go には必ず bestmove を 1 つ返す。返さないと相手は待ち続ける。
+		//合法手が無い(詰み)ときの USI の答えは resign。エンジンが手を出せなかった
+		//ときも、代わりの手を作ると読みの結果に見えてしまうので resign にする。
 		if err != nil {
 			logger().Error(fmt.Sprintf("GetBest error: %v", err))
-			return
+			return "bestmove " + Resign
 		}
 		if action == nil {
 			logger().Error("GetBest returned nil action")
-			return
+			return "bestmove " + Resign
 		}
 
 		logger().Debug(fmt.Sprintf("Ans:%v", action))
-		usi.sender <- "bestmove " + action.String()
-	}()
+		return "bestmove " + action.String()
+	})
 
 	return nil
 }
 
 // go mate <ms> / go mate infinite を処理する。
 // engine が MateEngine を実装していなければ "checkmate notimplemented" を
-// 即座に送出する。実装していれば goroutine で GetMate を実行し、
+// 送出する。実装していれば goroutine で GetMate を実行し、
 // 詰みあり: "checkmate <手順>"、詰みなし: "checkmate nomate"、
 // タイムアウト/キャンセル: "checkmate timeout" を送出する。
-// 探索中の stop は通常探索と同様にキャンセルとして扱われる
-// (usi.current を共有しているため)。
+// 応答の順番と stop は通常探索と同じ扱い(startSearch)。
 func (usi *USI) mateCommand(args []string) error {
-
-	usi.stopSearch()
 
 	me, ok := usi.engine.(MateEngine)
 	if !ok {
-		usi.sender <- "checkmate notimplemented"
+		//position が無くても返す。前の探索の応答より先に出さないよう順番は守る
+		usi.startSearch(0, func(context.Context) string {
+			return "checkmate notimplemented"
+		})
 		return nil
 	}
 
@@ -367,32 +424,27 @@ func (usi *USI) mateCommand(args []string) error {
 		return fmt.Errorf("go mate error: position is not set")
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-
+	var limit time.Duration
 	if len(args) > 0 && args[0] != "infinite" {
 		if ms, err := strconv.ParseInt(args[0], 10, 64); err == nil && ms > 0 {
-			ctx, cancel = context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
+			limit = time.Duration(ms) * time.Millisecond
 		}
 	}
 
-	h := usi.beginSearch(cancel)
+	//goCommand と同じ理由でコピーを渡す
+	board := usi.nowBoard.Copy()
 
-	board := usi.nowBoard
-
-	go func() {
-		defer usi.endSearch(h)
+	usi.startSearch(limit, func(ctx context.Context) string {
 
 		moves, err := me.GetMate(ctx, board)
 
 		if err != nil {
 			logger().Error(fmt.Sprintf("GetMate error: %v", err))
-			usi.sender <- "checkmate timeout"
-			return
+			return "checkmate timeout"
 		}
 
 		if len(moves) == 0 {
-			usi.sender <- "checkmate nomate"
-			return
+			return "checkmate nomate"
 		}
 
 		strs := make([]string, 0, len(moves))
@@ -402,8 +454,8 @@ func (usi *USI) mateCommand(args []string) error {
 			}
 			strs = append(strs, m.String())
 		}
-		usi.sender <- "checkmate " + strings.Join(strs, " ")
-	}()
+		return "checkmate " + strings.Join(strs, " ")
+	})
 
 	return nil
 }
