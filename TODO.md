@@ -5,8 +5,8 @@
 
 ## 前提が変わった（2026-08-08）
 
-**`ikkyoku` は `engine` を Go の関数として import するのをやめ、USI を話す相手として
-繋ぐことにした**（`ikkyoku/_docs/phase4-engine-usi.md` の案 B）。
+**`ikkyoku` は `engine` の探索を Go の関数として直接呼ばず、USI を話す相手として
+繋ぐことにした**（`ikkyoku/_docs/design-engine.md` の案 B）。
 
 ```
 ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプロセス
@@ -14,6 +14,11 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 
 繋ぎ先は「USI を話すプロセス」なら何でもよく、やねうら王・水匠も `prokishi.exe` も
 同じ口に入る。**`engine` はその選択肢の 1 つ**という位置づけになった。
+
+今の ikkyoku は外部エンジンの exe を繋げる。`engine` は**同梱エンジン**として、
+エンジンのパスが空のときに同じプロセスの中から USI で使われている（`ikkyoku/usi/local.go`）。
+`engine` の exe を配れることが、この同梱エンジンを消す条件の 1 つ（下記 4）。
+消したあと Go の依存として残るのは、合法手の判定（`ikkyoku/legal`）だけ。
 
 これが意味すること:
 
@@ -24,12 +29,21 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 - **棋力と USI の作りが、そのまま検討ツールとしての使い勝手になる。**
   ikkyoku の構想（「次善手を選んだらどう転ぶかを辿る」）は候補手が複数並ぶことが前提
 
+## 進める順番（2026-12-26 に見直し）
+
+1 の MultiPV は「無いと ikkyoku の中核が作れない」として最優先にしていたが、今は外部エンジンに
+MultiPV を頼めるので、**ikkyoku の中核はここで止まらない。** 最優先からは外した。
+
+次に何から進めるかは決めていない。案は **4（exe として配る）**を先にし、検討に使うのに要る
+2 の `score mate`・`pv` と 3 の `movetime` を合わせて入れること。
+
 ---
 
-## 1. MultiPV が無い（**最優先**）
+## 1. MultiPV が無い
 
-**ここが埋まらないと ikkyoku の中核が作れない。** 「最善手ではない手を選んだら
-どうなるか」を辿るのが構想の中心で、`bestmove` 1 個では足りない。
+**`engine` だけで検討するには要る。** 「最善手ではない手を選んだらどうなるか」を辿るのが
+ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外部エンジンなら候補手が
+複数並ぶが、同梱エンジンでは 1 手しか出ない。
 
 - [ ] `search.Options` に `MultiPV int` を足す（`Result` は単一手・除外手リストも無い）
 - [ ] ルートで上位 N 手を保持する（今は `searchRoot` が最善 1 手だけを返す）
@@ -81,6 +95,10 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 
 ## 5. USI の細かい穴
 
+- [ ] **空行を受け取るとエンジンが終了する**（2026-12-26 に実行して確認）。`Wait`（`usi.go`）が
+      「空文字列でエラー無し」を入力の終わりとみなし、`EOF error` で `Start` を抜ける。
+      空白だけの行は無視されて続く。`Scan` が false を返したときだけ入力の終わりとし、
+      空行は読み飛ばす
 - [ ] **入玉宣言の出口が無い。** `CanDeclareWin()`（27 点法）は実装されているのに、
       USI 側に `bestmove win` を送る経路が無い
 - [ ] `gameover` を無視している（`usinewgame` も何もしない）。
@@ -102,5 +120,5 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 
 ## 参考
 
-- 検討の経緯: `ikkyoku/_docs/phase4-engine-usi.md`
+- 検討の経緯: `ikkyoku/_docs/design-engine.md`
 - 全体の構想: ワークスペース（`ShinteLab/shinte`）の `TODO.md`

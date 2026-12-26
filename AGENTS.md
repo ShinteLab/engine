@@ -10,7 +10,7 @@ This directory is `package shogi` and its own Go module, `github.com/ShinteLab/e
 
 ### Dependency on `core`
 
-SFEN/USI notation is **not implemented here** — it lives in `github.com/ShinteLab/core/sfen` and `github.com/ShinteLab/core/usi`, shared with suteme / prokishi / the frontend. Used from board.go, piece.go (`sfen`), action.go, pos.go, search/tt.go (`usi`).
+SFEN/USI notation is **not implemented here** — it lives in `github.com/ShinteLab/core/sfen` and `github.com/ShinteLab/core/usi`. `core/sfen` is shared with suteme and ikkyoku, `core/usi` with ikkyoku; the frontends use the JS counterpart, `core/web`. Used from board.go, piece.go (`sfen`), action.go, pos.go, search/tt.go (`usi`).
 
 - `core/sfen`'s piece codes are numerically identical to this package's `PieceType` base values, so engine passes its own piece types through **without conversion**. Do not renumber `PieceType` without changing `core/sfen` in the same edit.
 - Keep conversions at the I/O boundary (`position` parsing, `bestmove` output). Never add SFEN/USI string work inside move generation or search.
