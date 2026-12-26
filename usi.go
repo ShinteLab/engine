@@ -26,9 +26,13 @@ type USI struct {
 
 	options map[string]string
 
-	mu        sync.Mutex
-	cancel    context.CancelFunc
-	searching bool
+	mu      sync.Mutex
+	current *searchHandle //今動いている探索。探索中でなければ nil
+}
+
+// searchHandle は実行中の探索 1 回分を指す。
+type searchHandle struct {
+	cancel context.CancelFunc
 }
 
 func NewUSI(out io.Writer, in io.Reader, en Engine) *USI {
@@ -253,13 +257,35 @@ const (
 // 現在探索中であればキャンセルする。探索中でなければ何もしない。
 func (usi *USI) stopSearch() {
 	usi.mu.Lock()
-	c := usi.cancel
-	searching := usi.searching
+	h := usi.current
 	usi.mu.Unlock()
 
-	if searching && c != nil {
-		c()
+	if h != nil {
+		h.cancel()
 	}
+}
+
+// 開始する探索を、今動いている探索として登録する。
+func (usi *USI) beginSearch(cancel context.CancelFunc) *searchHandle {
+	h := &searchHandle{cancel: cancel}
+	usi.mu.Lock()
+	usi.current = h
+	usi.mu.Unlock()
+	return h
+}
+
+// 終わった探索 h を後片付けする。
+//
+// current は自分を指しているときだけ nil に戻す。相手は bestmove を受けると
+// すぐ次の go を送ってくるので、この後片付けより先に次の探索が登録されうる。
+// 無条件に消すと次の探索に stop が効かなくなる。
+func (usi *USI) endSearch(h *searchHandle) {
+	usi.mu.Lock()
+	if usi.current == h {
+		usi.current = nil
+	}
+	usi.mu.Unlock()
+	h.cancel()
 }
 
 // go コマンドを処理する。既に探索中なら前の探索をキャンセルしてから
@@ -286,21 +312,12 @@ func (usi *USI) goCommand(args []string) error {
 		ctx, cancel = context.WithTimeout(ctx, movetime)
 	}
 
-	usi.mu.Lock()
-	usi.cancel = cancel
-	usi.searching = true
-	usi.mu.Unlock()
+	h := usi.beginSearch(cancel)
 
 	board := usi.nowBoard
 
 	go func() {
-		defer func() {
-			usi.mu.Lock()
-			usi.searching = false
-			usi.cancel = nil
-			usi.mu.Unlock()
-			cancel()
-		}()
+		defer usi.endSearch(h)
 
 		var action *Action
 		var err error
@@ -335,7 +352,7 @@ func (usi *USI) goCommand(args []string) error {
 // 詰みあり: "checkmate <手順>"、詰みなし: "checkmate nomate"、
 // タイムアウト/キャンセル: "checkmate timeout" を送出する。
 // 探索中の stop は通常探索と同様にキャンセルとして扱われる
-// (usi.cancel/usi.searching を共有しているため)。
+// (usi.current を共有しているため)。
 func (usi *USI) mateCommand(args []string) error {
 
 	usi.stopSearch()
@@ -358,21 +375,12 @@ func (usi *USI) mateCommand(args []string) error {
 		}
 	}
 
-	usi.mu.Lock()
-	usi.cancel = cancel
-	usi.searching = true
-	usi.mu.Unlock()
+	h := usi.beginSearch(cancel)
 
 	board := usi.nowBoard
 
 	go func() {
-		defer func() {
-			usi.mu.Lock()
-			usi.searching = false
-			usi.cancel = nil
-			usi.mu.Unlock()
-			cancel()
-		}()
+		defer usi.endSearch(h)
 
 		moves, err := me.GetMate(ctx, board)
 

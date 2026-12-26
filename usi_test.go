@@ -319,3 +319,173 @@ func TestUSISetOptionThenIsReady(t *testing.T) {
 		t.Errorf("expected readyok after setoption, got %q", line)
 	}
 }
+
+// ここから: 前の探索の後片付けが次の探索の stop を壊さないことのテスト。
+
+// searchCall はモックエンジンへの 1 回の呼び出し。
+type searchCall struct {
+	ctx     context.Context
+	release chan struct{} //閉じると、ctx キャンセル後の呼び出しが戻る
+}
+
+// 呼び出しごとに制御できるモックエンジン。GetBestContext / GetMate は
+// 「開始した」ことと ctx を calls で知らせ、ctx.Done の後、release されるまで戻らない。
+type controlEngine struct {
+	calls       chan *searchCall
+	closed      chan struct{} //テストの後始末で全呼び出しを開放する
+	autoRelease bool          //true ならキャンセルされ次第すぐ戻る
+}
+
+func (e *controlEngine) GetName() string    { return "control" }
+func (e *controlEngine) GetVersion() string { return "1.0.0" }
+func (e *controlEngine) GetAuthor() string  { return "test" }
+
+func (e *controlEngine) GetBest(b *shogi.Board) (*shogi.Action, error) {
+	return shogi.NewAction("7g7f"), nil
+}
+
+func (e *controlEngine) wait(ctx context.Context) {
+	c := &searchCall{ctx: ctx, release: make(chan struct{})}
+	if e.autoRelease {
+		close(c.release)
+	}
+	select {
+	case e.calls <- c:
+	case <-e.closed:
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-e.closed:
+		return
+	}
+	select {
+	case <-c.release:
+	case <-e.closed:
+	}
+}
+
+func (e *controlEngine) GetBestContext(ctx context.Context, b *shogi.Board, info func(shogi.Info)) (*shogi.Action, error) {
+	e.wait(ctx)
+	return shogi.NewAction("7g7f"), nil
+}
+
+func (e *controlEngine) GetMate(ctx context.Context, b *shogi.Board) ([]*shogi.Action, error) {
+	e.wait(ctx)
+	return []*shogi.Action{shogi.NewAction("G*5b")}, nil
+}
+
+// controlEngine で USI を起動する。失敗して抜けても固まらないように後始末する。
+func startControlUSI(t *testing.T, autoRelease bool) (en *controlEngine, send func(string), readLine func(timeout time.Duration) (string, error)) {
+	t.Helper()
+
+	en = &controlEngine{
+		calls:       make(chan *searchCall, 4),
+		closed:      make(chan struct{}),
+		autoRelease: autoRelease,
+	}
+	send, readLine, done := startTestUSI(t, en)
+
+	//startTestUSI のパイプを閉じる Cleanup より先に実行される(LIFO)
+	t.Cleanup(func() {
+		close(en.closed)
+		go send("quit")
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("timeout waiting for Start() to return after quit")
+		}
+	})
+
+	return en, send, readLine
+}
+
+func waitSearch(t *testing.T, en *controlEngine) *searchCall {
+	t.Helper()
+	select {
+	case c := <-en.calls:
+		return c
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for search to start")
+		return nil
+	}
+}
+
+func expectResponse(t *testing.T, readLine func(time.Duration) (string, error), cmd string) {
+	t.Helper()
+
+	want := "bestmove 7g7f"
+	if strings.HasPrefix(cmd, "go mate") {
+		want = "checkmate G*5b"
+	}
+	line, err := readLine(2 * time.Second)
+	if err != nil {
+		t.Fatalf("%s: readLine error: %v", cmd, err)
+	}
+	if line != want {
+		t.Fatalf("%s: expected %q, got %q", cmd, want, line)
+	}
+}
+
+// 探索中に次の go が来て、前の探索が後から終わっても、stop が次の探索に効くこと。
+func TestUSIStopAfterPreviousSearchFinishes(t *testing.T) {
+	cases := []struct{ first, second string }{
+		{"go", "go infinite"},
+		{"go", "go mate infinite"},
+		{"go mate infinite", "go infinite"},
+		{"go mate infinite", "go mate infinite"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.first+" then "+tc.second, func(t *testing.T) {
+			en, send, readLine := startControlUSI(t, false)
+
+			send("position startpos")
+			send(tc.first)
+			first := waitSearch(t, en)
+
+			//2本目の go が前の探索をキャンセルする
+			send(tc.second)
+			second := waitSearch(t, en)
+
+			close(first.release)
+			expectResponse(t, readLine, tc.first)
+
+			//応答の送出後に走る前の探索の後片付けを待つ。
+			//正しい実装なら後片付けがいつ走っても結果は変わらないので、
+			//この待ちが短すぎても偽の失敗にはならない(不具合を見逃すだけ)。
+			time.Sleep(50 * time.Millisecond)
+
+			send("stop")
+			select {
+			case <-second.ctx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatalf("stop did not cancel the second search (%s)", tc.second)
+			}
+
+			close(second.release)
+			expectResponse(t, readLine, tc.second)
+		})
+	}
+}
+
+// 応答を受けた直後に次の go を送ることを繰り返しても、毎回 stop が効くこと。
+func TestUSIStopRepeatedSearch(t *testing.T) {
+	const count = 5000
+
+	for _, cmd := range []string{"go infinite", "go mate infinite"} {
+		t.Run(cmd, func(t *testing.T) {
+			en, send, readLine := startControlUSI(t, true)
+
+			for i := 0; i < count; i++ {
+				send("position startpos")
+				send(cmd)
+				waitSearch(t, en)
+				send("stop")
+
+				if _, err := readLine(2 * time.Second); err != nil {
+					t.Fatalf("iteration %d: no response after stop: %v", i, err)
+				}
+			}
+		})
+	}
+}
