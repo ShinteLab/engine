@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -276,7 +277,8 @@ func (usi *USI) setBoard(args []string) error {
 }
 
 const (
-	Resign = "resign"
+	Resign     = "resign"
+	DeclareWin = "win" //入玉宣言勝ち
 )
 
 // 現在探索中であればキャンセルする。探索中でなければ何もしない。
@@ -363,13 +365,27 @@ func (usi *USI) endSearch(h *searchHandle) {
 // info コールバックを出力へ転送する。
 // 従来の Engine のみ実装している場合は GetBest を呼ぶ
 // (stop によるキャンセルは効かない)。
+//
+// go infinite は、エンジンが先に読み終えても stop(または次の go・quit)まで
+// bestmove を送らない。info は待たずに流す。
+//
+// 対局用の go で入玉宣言ができる局面なら、探索せずに bestmove win を返す。
+// それ以外の go は検討とみなし、宣言できても読み筋と評価値を出す。
 func (usi *USI) goCommand(args []string) error {
 
 	if usi.nowBoard == nil {
 		return fmt.Errorf("go error: position is not set")
 	}
 
+	if isGameGo(args) && usi.nowBoard.CanDeclareWin() {
+		usi.startSearch(0, func(context.Context) string {
+			return "bestmove " + DeclareWin
+		})
+		return nil
+	}
+
 	limit := parseGoTime(args, usi.nowBoard.Turn())
+	infinite := slices.Contains(args, "infinite")
 
 	//探索は DoMove/UndoMove で盤を直接動かすのでコピーを渡す。
 	//nowBoard は次の go でも手番の読み取りなどに使う。
@@ -377,37 +393,48 @@ func (usi *USI) goCommand(args []string) error {
 
 	usi.startSearch(limit, func(ctx context.Context) string {
 
-		var action *Action
-		var err error
-
-		//順番待ちを含めず、探索を始めた時点から測る
-		start := time.Now()
-
-		if ce, ok := usi.engine.(ContextEngine); ok {
-			action, err = ce.GetBestContext(ctx, board, func(info Info) {
-				usi.send(formatInfo(info, time.Since(start)))
-			})
-		} else {
-			action, err = usi.engine.GetBest(board)
+		best := usi.searchBest(ctx, board)
+		if infinite {
+			//読み終えても stop(または次の go・quit)までは答えない
+			<-ctx.Done()
 		}
-
-		//go には必ず bestmove を 1 つ返す。返さないと相手は待ち続ける。
-		//合法手が無い(詰み)ときの USI の答えは resign。エンジンが手を出せなかった
-		//ときも、代わりの手を作ると読みの結果に見えてしまうので resign にする。
-		if err != nil {
-			logger().Error(fmt.Sprintf("GetBest error: %v", err))
-			return "bestmove " + Resign
-		}
-		if action == nil {
-			logger().Error("GetBest returned nil action")
-			return "bestmove " + Resign
-		}
-
-		logger().Debug(fmt.Sprintf("Ans:%v", action))
-		return "bestmove " + action.String()
+		return best
 	})
 
 	return nil
+}
+
+// エンジンに 1 手を選ばせ、bestmove の行を返す。info は出た順に送る。
+func (usi *USI) searchBest(ctx context.Context, board *Board) string {
+
+	var action *Action
+	var err error
+
+	//順番待ちを含めず、探索を始めた時点から測る
+	start := time.Now()
+
+	if ce, ok := usi.engine.(ContextEngine); ok {
+		action, err = ce.GetBestContext(ctx, board, func(info Info) {
+			usi.send(formatInfo(info, time.Since(start)))
+		})
+	} else {
+		action, err = usi.engine.GetBest(board)
+	}
+
+	//go には必ず bestmove を 1 つ返す。返さないと相手は待ち続ける。
+	//合法手が無い(詰み)ときの USI の答えは resign。エンジンが手を出せなかった
+	//ときも、代わりの手を作ると読みの結果に見えてしまうので resign にする。
+	if err != nil {
+		logger().Error(fmt.Sprintf("GetBest error: %v", err))
+		return "bestmove " + Resign
+	}
+	if action == nil {
+		logger().Error("GetBest returned nil action")
+		return "bestmove " + Resign
+	}
+
+	logger().Debug(fmt.Sprintf("Ans:%v", action))
+	return "bestmove " + action.String()
 }
 
 // go mate <ms> / go mate infinite を処理する。
@@ -504,12 +531,37 @@ func formatInfo(info Info, elapsed time.Duration) string {
 	return buf
 }
 
+// 対局用の go か。持ち時間(btime/wtime/byoyomi/binc/winc)の指定があるものを
+// 対局とみなす。infinite・movetime は検討、ponder は相手の手番の先読みなので除く。
+func isGameGo(args []string) bool {
+
+	clock := false
+	for i, a := range args {
+		switch a {
+		case "infinite", "movetime", "ponder":
+			return false
+		case "btime", "wtime", "byoyomi", "binc", "winc":
+			if i+1 < len(args) {
+				if _, err := strconv.ParseInt(args[i+1], 10, 64); err == nil {
+					clock = true
+				}
+			}
+		}
+	}
+	return clock
+}
+
 // go の時間指定をパースし、この 1 手に使う時間を返す。
+// infinite があれば、他の時間指定があっても 0(無制限)を返す。
 // movetime があればその時間をそのまま使う(他の時間指定より優先する)。
 // 無ければ btime/wtime/byoyomi/binc/winc から簡易な時間配分で計算する:
 // 持ち時間/40 + byoyomiの80% + increment。
 // パースできる時間指定が無ければ 0(無制限)を返す。
 func parseGoTime(args []string, turn TurnType) time.Duration {
+
+	if slices.Contains(args, "infinite") {
+		return 0
+	}
 
 	var btime, wtime, byoyomi, binc, winc, movetime int64
 	for i := 0; i < len(args)-1; i++ {

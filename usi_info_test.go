@@ -48,6 +48,7 @@ func TestParseGoTime(t *testing.T) {
 	}{
 		{"none", nil, shogi.TurnBlack, 0},
 		{"infinite", []string{"infinite"}, shogi.TurnBlack, 0},
+		{"infinite with clocks", []string{"infinite", "movetime", "70", "btime", "600000", "byoyomi", "30000"}, shogi.TurnBlack, 0},
 		{"movetime", []string{"movetime", "1500"}, shogi.TurnBlack, 1500 * time.Millisecond},
 		{"movetime first", []string{"movetime", "70", "btime", "600000", "wtime", "600000", "byoyomi", "30000"},
 			shogi.TurnBlack, 70 * time.Millisecond},
