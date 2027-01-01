@@ -106,6 +106,18 @@ func TestPVReachesMate(t *testing.T) {
 	}
 }
 
+// 最善手の後の手を読む間に置換表が上書きされても、読み筋が短くならないこと。
+// 小さい表で深く読むと、探索を終えてからたどったのでは 2 手で切れる。
+func TestPVSurvivesOverwrite(t *testing.T) {
+	infos, _ := collectInfos(t, shogi.StartPos, Options{Depth: 6, Table: NewTable(1)})
+	for _, i := range infos {
+		if len(i.PV) != i.Depth {
+			t.Errorf("depth %d: len(pv)=%d (pv=%v)", i.Depth, len(i.PV), i.PV)
+		}
+		playPV(t, shogi.StartPos, i.PV)
+	}
+}
+
 // 置換表に何が入っていても、読み筋に出るのは確定した値の合法手だけで、盤も元に戻ること。
 func TestPVIgnoresUnusableEntries(t *testing.T) {
 	cases := []struct {

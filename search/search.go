@@ -26,14 +26,13 @@ type Info struct {
 }
 
 // 深さ depth を完了したときの Info を作る。nodes は深さ 1 からの合計。
-// b は探索を終えてルート局面に戻っていること(読み筋の復元で動かし、元に戻す)。
-func (s *searcher) newInfo(b *shogi.Board, depth int, res Result, nodes int64) Info {
+func (s *searcher) newInfo(depth int, res Result, nodes int64) Info {
 	return Info{
 		Depth:    depth,
 		SelDepth: s.selDepth,
 		ScoreCP:  res.Score,
 		Nodes:    nodes,
-		PV:       s.principalVariation(b, res.Action, depth),
+		PV:       s.pv,
 		Mate:     mateIn(res.Score),
 		HashFull: s.tt.hashFull(),
 	}
@@ -102,6 +101,9 @@ type searcher struct {
 
 	//今の深さの探索で到達した最大の ply。searchRoot の始めに戻す
 	selDepth int
+
+	//今の深さの最善手の読み筋。searchRoot が最善手を決めるたびに控える
+	pv []*shogi.Action
 
 	//ply毎の killer 手(beta カットを起こした捕獲でも ttBest でもない手)。
 	//同一手の重複記録はしない。
@@ -252,7 +254,7 @@ func iterativeDeepen(ctx context.Context, b *shogi.Board, actions []*shogi.Actio
 			actions = reorderWithBest(actions, res.Action)
 
 			if info != nil {
-				info(s.newInfo(b, d, res, atomic.LoadInt64(&s.nodes)))
+				info(s.newInfo(d, res, atomic.LoadInt64(&s.nodes)))
 			}
 		}
 	}
@@ -341,7 +343,7 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 					mu.Unlock()
 
 					if opt.Info != nil {
-						opt.Info(s.newInfo(nb, d, res, totalNodes(searchers)))
+						opt.Info(s.newInfo(d, res, totalNodes(searchers)))
 					}
 
 					if d == depth {
@@ -372,6 +374,7 @@ func searchRoot(ctx context.Context, b *shogi.Board, actions []*shogi.Action, de
 
 	before := atomic.LoadInt64(&s.nodes)
 	s.selDepth = 0
+	s.pv = nil
 	alpha := -infScore
 	beta := infScore
 
@@ -402,6 +405,8 @@ func searchRoot(ctx context.Context, b *shogi.Board, actions []*shogi.Action, de
 		if bestAction == nil || score > bestScore {
 			bestScore = score
 			bestAction = a
+			//残りの手を読む間に置換表が上書きされて途中で切れるので、ここで控える
+			s.pv = s.principalVariation(b, a, depth)
 		}
 		if score > alpha {
 			alpha = score
