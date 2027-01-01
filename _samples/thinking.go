@@ -47,11 +47,13 @@ func (e *ThinkEngine) GetBestContext(ctx context.Context, b *shogi.Board, info f
 	if info != nil {
 		opt.Info = func(si search.Info) {
 			info(shogi.Info{
-				Depth:   si.Depth,
-				ScoreCP: si.ScoreCP,
-				Nodes:   si.Nodes,
-				PV:      si.PV,
-				Mate:    si.Mate,
+				Depth:    si.Depth,
+				SelDepth: si.SelDepth,
+				ScoreCP:  si.ScoreCP,
+				Nodes:    si.Nodes,
+				PV:       si.PV,
+				Mate:     si.Mate,
+				HashFull: si.HashFull,
 			})
 		}
 	}

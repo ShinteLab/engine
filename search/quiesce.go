@@ -31,6 +31,7 @@ func (s *searcher) quiesce(ctx context.Context, b *shogi.Board, alpha, beta, ply
 	if n%cancelCheckInterval == 0 && ctx.Err() != nil {
 		return 0
 	}
+	s.reach(ply)
 
 	inCheck := b.InCheck()
 

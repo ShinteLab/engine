@@ -446,6 +446,7 @@ func BenchmarkSearchDepth4Parallel(b *testing.B) {
 // BenchmarkSearchDepth5TT: depth5・単独探索(置換表あり)の速度計測。
 // Lazy SMP の実効速度向上を比較するための基準値。
 // 実測: 87459275 ns/op(約87.5ms)
+// 2027-01-02: seldepth とノード数の数え方を変更。61341765 -> 62700653 ns/op(同じ機械で交互に 5 回の平均)
 func BenchmarkSearchDepth5TT(b *testing.B) {
 	board, err := shogi.NewBoard(shogi.StartPos)
 	if err != nil {

@@ -258,3 +258,39 @@ func (tt *transTable) store(key uint64, depth, ply, score int, flag ttFlag, best
 	atomic.StoreUint64(&e.data, data)
 	atomic.StoreUint64(&e.check, check)
 }
+
+// 値が確定した(ttExact)エントリが key にあれば、その最善手を返す。無ければ nil。
+// 手がその局面で指せるかは見ないので、使う側で合法手と照合すること。
+func (tt *transTable) exactMove(key uint64) *shogi.Action {
+
+	e := &tt.entries[tt.index(key)]
+	data := atomic.LoadUint64(&e.data)
+	check := atomic.LoadUint64(&e.check)
+	if check^data != key {
+		return nil
+	}
+
+	_, flag, _, moveBits, hasMove := unpackData(data)
+	if flag != ttExact || !hasMove {
+		return nil
+	}
+	return decodeMove(moveBits)
+}
+
+// hashFull が見るエントリ数。1000 なら埋まっている数がそのまま千分率になる。
+const hashFullSample = 1000
+
+// 置換表の使用率を千分率で返す(先頭の一部だけを見る)。tt が nil なら 0。
+func (tt *transTable) hashFull() int {
+	if tt == nil {
+		return 0
+	}
+	used := 0
+	for i := range tt.entries[:hashFullSample] {
+		e := &tt.entries[i]
+		if atomic.LoadUint64(&e.data) != 0 || atomic.LoadUint64(&e.check) != 0 {
+			used++
+		}
+	}
+	return used
+}

@@ -13,11 +13,13 @@ type Engine interface {
 
 // 探索の途中経過情報(USI の info 行に対応する)
 type Info struct {
-	Depth   int
-	ScoreCP int
-	Nodes   int64 // 探索を始めてからの合計(USI 層が nps の計算に使う)
-	PV      []*Action
-	Mate    int // 詰みまでの手数。正=手番側の勝ち、負=負け、0=詰みではない(ScoreCP を使う)
+	Depth    int
+	SelDepth int // 到達した最大の手数。0 なら info に出さない
+	ScoreCP  int
+	Nodes    int64 // 探索を始めてからの合計(USI 層が nps の計算に使う)
+	PV       []*Action
+	Mate     int // 詰みまでの手数。正=手番側の勝ち、負=負け、0=詰みではない(ScoreCP を使う)
+	HashFull int // 置換表の使用率(千分率)。0 なら info に出さない
 }
 
 // ctx によるキャンセル・info 通知に対応した拡張エンジンインターフェース。

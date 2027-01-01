@@ -16,21 +16,26 @@ import (
 
 // 反復深化の各深さ完了時に呼ばれる情報コールバック向けの構造体。
 type Info struct {
-	Depth   int
-	ScoreCP int
-	Nodes   int64 // 深さ 1 からの合計(Parallel 時は worker0 の分だけ)
-	PV      []*shogi.Action
-	Mate    int // 詰みまでの手数。正=手番側の勝ち、負=負け、0=詰みではない
+	Depth    int
+	SelDepth int // この深さの探索で到達した最大の手数(静止探索を含む。Parallel 時は worker0 の分)
+	ScoreCP  int
+	Nodes    int64           // 深さ 1 からの合計(Parallel 時は全 worker の合計)
+	PV       []*shogi.Action // 読み筋。1 手目は最善手で、続きは置換表から復元する(置換表なしなら 1 手)
+	Mate     int             // 詰みまでの手数。正=手番側の勝ち、負=負け、0=詰みではない
+	HashFull int             // 置換表の使用率(千分率。置換表なしなら 0)
 }
 
 // 深さ depth を完了したときの Info を作る。nodes は深さ 1 からの合計。
-func newInfo(depth int, res Result, nodes int64) Info {
+// b は探索を終えてルート局面に戻っていること(読み筋の復元で動かし、元に戻す)。
+func (s *searcher) newInfo(b *shogi.Board, depth int, res Result, nodes int64) Info {
 	return Info{
-		Depth:   depth,
-		ScoreCP: res.Score,
-		Nodes:   nodes,
-		PV:      []*shogi.Action{res.Action},
-		Mate:    mateIn(res.Score),
+		Depth:    depth,
+		SelDepth: s.selDepth,
+		ScoreCP:  res.Score,
+		Nodes:    nodes,
+		PV:       s.principalVariation(b, res.Action, depth),
+		Mate:     mateIn(res.Score),
+		HashFull: s.tt.hashFull(),
 	}
 }
 
@@ -73,7 +78,15 @@ const maxKillerPly = 128
 // 反復深化の各深さを通じて使い回すが、並列ルート間では共有しない
 // (goroutineごとに newSearcher する)。
 type searcher struct {
+	//訪問ノード数(深さ 1 からの合計)。書くのは持ち主の goroutine だけだが、
+	//Lazy SMP では worker0 が合計を出すために読むので atomic に扱う。
+	//atomic の整列のため先頭に置く。
+	nodes int64
+
 	tt *transTable
+
+	//今の深さの探索で到達した最大の ply。searchRoot の始めに戻す
+	selDepth int
 
 	//ply毎の killer 手(beta カットを起こした捕獲でも ttBest でもない手)。
 	//同一手の重複記録はしない。
@@ -86,6 +99,77 @@ type searcher struct {
 
 func newSearcher(tt *transTable) *searcher {
 	return &searcher{tt: tt}
+}
+
+// ply まで読んだことを記録する。
+func (s *searcher) reach(ply int) {
+	if ply > s.selDepth {
+		s.selDepth = ply
+	}
+}
+
+// 全 worker の訪問ノード数の合計。探索中の worker の分も入る。
+func totalNodes(searchers []*searcher) int64 {
+	var sum int64
+	for _, s := range searchers {
+		sum += atomic.LoadInt64(&s.nodes)
+	}
+	return sum
+}
+
+// 最善手 best から置換表をたどり、読み筋を最大 depth 手まで復元する。
+//
+// 使うのは値が確定した(ttExact)エントリの手だけで、無ければそこで止める。
+// 置換表は上書きされ、ハッシュの衝突もありうるので、取り出した手は必ず
+// その局面の合法手と照合する。b は抜けるときに元へ戻す。
+func (s *searcher) principalVariation(b *shogi.Board, best *shogi.Action, depth int) []*shogi.Action {
+
+	pv := []*shogi.Action{best}
+	if s.tt == nil {
+		return pv
+	}
+
+	var undos []shogi.Undo
+	defer func() {
+		for i := len(undos) - 1; i >= 0; i-- {
+			b.UndoMove(undos[i])
+		}
+	}()
+
+	for len(pv) < depth {
+
+		u, ok := b.DoMove(pv[len(pv)-1])
+		if !ok {
+			break
+		}
+		undos = append(undos, u)
+
+		if b.Repetition() != shogi.RepetitionNone {
+			break
+		}
+
+		next := findAction(b.Candidate(), s.tt.exactMove(b.Hash()))
+		if next == nil {
+			break
+		}
+		pv = append(pv, next)
+	}
+
+	return pv
+}
+
+// actions の中から a と同じ手を探す。無ければ nil。
+func findAction(actions []*shogi.Action, a *shogi.Action) *shogi.Action {
+	if a == nil {
+		return nil
+	}
+	str := a.String()
+	for _, c := range actions {
+		if c.String() == str {
+			return c
+		}
+	}
+	return nil
 }
 
 // Best は BestContext(context.Background(), b, opt) の薄いラッパ。
@@ -142,7 +226,6 @@ func BestContext(ctx context.Context, b *shogi.Board, opt Options) (Result, erro
 func iterativeDeepen(ctx context.Context, b *shogi.Board, actions []*shogi.Action, maxDepth int, s *searcher, info func(Info)) (Result, error) {
 
 	var final Result
-	var nodes int64
 	for d := 1; d <= maxDepth; d++ {
 
 		//深さ1は(呼び出し元がすでに期限切れのctxを渡していても)必ず
@@ -152,14 +235,13 @@ func iterativeDeepen(ctx context.Context, b *shogi.Board, actions []*shogi.Actio
 		}
 
 		res := searchRoot(ctx, b, actions, d, s)
-		nodes += res.Nodes
 
 		if res.Action != nil {
 			final = res
 			actions = reorderWithBest(actions, res.Action)
 
 			if info != nil {
-				info(newInfo(d, res, nodes))
+				info(s.newInfo(b, d, res, atomic.LoadInt64(&s.nodes)))
 			}
 		}
 	}
@@ -210,6 +292,12 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 	var final Result
 	haveResult := false
 
+	//worker0 が全 worker のノード数を読むので、起動前に全部作っておく
+	searchers := make([]*searcher, workers)
+	for w := range searchers {
+		searchers[w] = newSearcher(tt)
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(workers)
 
@@ -218,14 +306,13 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 			defer wg.Done()
 
 			nb := b.Copy()
-			s := newSearcher(tt)
+			s := searchers[w]
 
 			localActions := make([]*shogi.Action, len(actions))
 			copy(localActions, actions)
 
 			//worker0は1から、他workerは開始深さを+1ずつずらす
 			startDepth := 1 + w
-			var nodes int64
 
 			for d := startDepth; d <= depth; d++ {
 
@@ -234,7 +321,6 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 				}
 
 				res := searchRoot(workerCtx, nb, localActions, d, s)
-				nodes += res.Nodes
 				if res.Action == nil {
 					continue
 				}
@@ -247,7 +333,7 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 					mu.Unlock()
 
 					if opt.Info != nil {
-						opt.Info(newInfo(d, res, nodes))
+						opt.Info(s.newInfo(nb, d, res, totalNodes(searchers)))
 					}
 
 					if d == depth {
@@ -276,7 +362,8 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 // 単一スレッドでのルート探索
 func searchRoot(ctx context.Context, b *shogi.Board, actions []*shogi.Action, depth int, s *searcher) Result {
 
-	var nodes int64
+	before := atomic.LoadInt64(&s.nodes)
+	s.selDepth = 0
 	alpha := -infScore
 	beta := infScore
 
@@ -294,7 +381,7 @@ func searchRoot(ctx context.Context, b *shogi.Board, actions []*shogi.Action, de
 			continue
 		}
 
-		score := -s.negamax(ctx, b, depth-1, 1, -beta, -alpha, &nodes)
+		score := -s.negamax(ctx, b, depth-1, 1, -beta, -alpha, &s.nodes)
 
 		b.UndoMove(u)
 
@@ -313,7 +400,7 @@ func searchRoot(ctx context.Context, b *shogi.Board, actions []*shogi.Action, de
 		}
 	}
 
-	return Result{Action: bestAction, Score: bestScore, Nodes: nodes}
+	return Result{Action: bestAction, Score: bestScore, Nodes: atomic.LoadInt64(&s.nodes) - before}
 }
 
 // Negamax + αβ枝刈り本体。
@@ -327,6 +414,7 @@ func (s *searcher) negamax(ctx context.Context, b *shogi.Board, depth, ply int, 
 		//この結果を破棄する前提で即座に返す。
 		return 0
 	}
+	s.reach(ply)
 
 	//千日手判定(TTより先に見る: 千日手のスコアはこの局面固有の性質であり、
 	//深さに依らないため置換表を経由する必要が無い)。
