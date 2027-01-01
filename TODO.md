@@ -68,7 +68,6 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
       `search` が `Info.Mate` に詰みまでの手数（勝ちは正、負けは負）を入れ、0 でなければ
       `score mate <n>` で出す。`ScoreCP` には今までどおり `MateScore - ply` の生値が入る。
       ⚠️ `search.Info` を `shogi.Info` に詰め替えるエンジンは `Mate` も写すこと
-      （`ikkyoku/usi/local.go` はまだ写しておらず、`score cp` のまま）
 - [x] `info` に経過時間（`time`）を出す
       探索を始めてからの時間を USI 層で測る（前の探索の終わりを待った分は含めない）
 - [x] `info` に `nps` を出す
