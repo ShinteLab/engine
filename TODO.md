@@ -84,18 +84,21 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
       最善手から置換表をたどって復元する。値の確定したエントリだけを使い、合法手と照合する。
       上書きされたエントリに当たるとそこで切れるので、深さより短いことがある。静止探索の手は入らない
 - [ ] `info string` を出せるようにする
-      `info string`（エンジン側の任意メッセージ。デバッグに効く）
+      `info string`（エンジン側の任意メッセージ。デバッグに効く）。今は使う場面が無いので、
+      必要になったときに形を決める
 
 ## 3. `go` のパラメータが足りない（`usi.go` の `parseGoTime`）
 
-読んでいるのは `movetime` / `btime` / `wtime` / `byoyomi` / `binc` / `winc`。
+読んでいるのは `infinite` / `movetime` / `btime` / `wtime` / `byoyomi` / `binc` / `winc`。
 
 - [x] `go movetime` に対応する
       **`go movetime <ms>`。** 対局用の時間配分ではなく「この局面をこれだけ考えて」
       という指定。指定の時間をそのまま使い、`btime` などが一緒にあっても優先する
-- [ ] `go infinite` を意図して扱う
-      **`go infinite`。** 結果的に無制限にはなるが、意図して扱っているわけではない
-      （`stop` が来るまで返さない、という契約を明示したい）
+- [x] `go infinite` を意図して扱う
+      エンジンが先に読み終えても、`stop`（または次の `go`・`quit`）まで `bestmove` を返さない。
+      `info` は待たずに流す。USI 層で待つので、`GetBest` だけのエンジンでも同じ。
+      ikkyoku は解析を常に `go infinite` で投げるので、早く読み切る局面（詰みなど）でも
+      同梱エンジンは指定の秒数いっぱいかかる
 - [ ] `go depth`・`go nodes` に対応する
       `go depth <n>` / `go nodes <n>`
 - [ ] `go ponder`・`ponderhit` に対応する
@@ -114,17 +117,20 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
       `setoption` で深さ・スレッド数・置換表サイズを変えられるようにし、
       `usi` 応答で `option` として宣言する。今は `setOption` が受け取るだけで、`usi` 応答は
       `id name` / `id author` / `usiok` だけ（`option` の宣言が 1 つも無い）
-- [ ] ログの出力先を決める
-      ログの出力先。今は**カレントディレクトリに `shogi_<pid>.log`** を作る。
-      GUI から起動されると GUI 側の作業ディレクトリに散らかる
+- [x] ログの出力先を決める
+      利用者のキャッシュ用フォルダ（`os.UserCacheDir()`。Windows は `%LOCALAPPDATA%`）の
+      `shinte-engine/shogi_<pid>.log`。場所を変えるときは `StartWithLogFile`。
+      ⚠️ 起動のたびに 1 つ増え、古いものは消さないので溜まり続ける
 - [ ] 名前・バージョン・作者を埋める
       名前・バージョン・作者を埋める（`_samples` は "thinking Engine" / "0.0.0"）
 
 ## 5. USI の細かい穴
 
-- [ ] 入玉宣言（`bestmove win`）を送れるようにする
-      **入玉宣言の出口が無い。** `CanDeclareWin()`（27 点法）は実装されているのに、
-      USI 側に `bestmove win` を送る経路が無い
+- [x] 入玉宣言（`bestmove win`）を送れるようにする
+      持ち時間（`btime` など）の付いた対局用の `go` で `CanDeclareWin()`（27 点法）なら、探索せずに
+      `bestmove win` を返す。`go infinite`・`go movetime`・時間指定の無い `go` は検討とみなし、
+      宣言できても読み筋と評価値を出す。
+      ⚠️ ikkyoku は対局でも `go infinite` で呼ぶので、同梱エンジンは宣言しない
 - [x] `gameover`・`usinewgame` で後始末をする
       どちらも受け取って何もしない。`search` は置換表を探索ごとに作るので、今は片付ける
       ものが無い。探索をまたいで置換表を使い回すようにしたら、破棄する入口はここ
