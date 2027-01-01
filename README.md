@@ -26,7 +26,7 @@ go build -o _dist/think.exe _cmd/think.go
 - _samples/giveup.go すぐ投了するエンジン
 - _samples/move.go 可能な手をランダムで動作するエンジン
 - _samples/checkmate.go 王手を回避するエンジン
-- _samples/thinking.go 3階層の予測を行うエンジン
+- _samples/thinking.go 4階層の予測を行うエンジン
 
 自分のプログラムから使うときは、次で取得します。
 

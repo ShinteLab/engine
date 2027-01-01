@@ -29,13 +29,13 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 - **棋力と USI の作りが、そのまま検討ツールとしての使い勝手になる。**
   ikkyoku の構想（「次善手を選んだらどう転ぶかを辿る」）は候補手が複数並ぶことが前提
 
-## 進める順番（2026-12-26 に見直し）
+## 進める順番（2027-01-02 に見直し）
 
 1 の MultiPV は「無いと ikkyoku の中核が作れない」として最優先にしていたが、今は外部エンジンに
 MultiPV を頼めるので、**ikkyoku の中核はここで止まらない。** 最優先からは外した。
 
 次に何から進めるかは決めていない。案は **4（exe として配る）**を先にし、検討に使うのに要る
-2 の `score mate`・`pv` と 3 の `movetime` を合わせて入れること。
+2 の `pv` を合わせて入れること（同じく要る `score mate` と `movetime` は済み）。
 
 ---
 
@@ -61,16 +61,23 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
 
 ## 2. `info` 行が痩せている（`usi.go` の `formatInfo`）
 
-今出しているのは `info depth <d> score cp <v> nodes <n> [pv <手>]` だけ。
+今出しているのは
+`info depth <d> score <cp <v>|mate <n>> nodes <n> time <ms> [nps <n>] [pv <手>]`。
 
-- [ ] 詰みを `score mate` で出す
-      **`score mate <n>`。** `Info.Mate` はフィールドがあるだけで `search` が埋めていない。
-      詰みも `score cp 1048571`（`MateScore - ply` の生値）として出るので、
-      GUI 側は自前で「MateScore に近ければ詰み」と判定するしかない
-- [ ] `info` に経過時間（`time`）を出す
-      **`time <ms>`。** 経過時間が出せないと GUI 側で NPS も進捗も出せない
-- [ ] `info` に `nps`・`seldepth`・`hashfull` を出す
-      `nps` / `seldepth` / `hashfull`
+- [x] 詰みを `score mate` で出す
+      `search` が `Info.Mate` に詰みまでの手数（勝ちは正、負けは負）を入れ、0 でなければ
+      `score mate <n>` で出す。`ScoreCP` には今までどおり `MateScore - ply` の生値が入る。
+      ⚠️ `search.Info` を `shogi.Info` に詰め替えるエンジンは `Mate` も写すこと
+      （`ikkyoku/usi/local.go` はまだ写しておらず、`score cp` のまま）
+- [x] `info` に経過時間（`time`）を出す
+      探索を始めてからの時間を USI 層で測る（前の探索の終わりを待った分は含めない）
+- [x] `info` に `nps` を出す
+      `nodes` と `time` から計算する。1ms に満たない間は省く。このために `Info.Nodes` を
+      深さごとの数から、深さ 1 からの合計に変えた
+- [ ] 並列探索の `nodes`・`nps` に全 worker の分を入れる
+      Lazy SMP のときは worker0 の分しか数えていないので、実際より小さく出る
+- [ ] `info` に `seldepth`・`hashfull` を出す
+      どちらも探索側で数える必要がある
 - [ ] 読み筋（`pv`）を 2 手目以降も出す
       **`pv` が 1 手しかない。** `iterativeDeepen` が `PV: []*Action{res.Action}` を
       渡しているだけで、置換表から読み筋を復元していない。**読み筋は検討 UI の本体**
@@ -79,11 +86,11 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
 
 ## 3. `go` のパラメータが足りない（`usi.go` の `parseGoTime`）
 
-読んでいるのは `btime` / `wtime` / `byoyomi` / `binc` / `winc` だけ。
+読んでいるのは `movetime` / `btime` / `wtime` / `byoyomi` / `binc` / `winc`。
 
-- [ ] `go movetime` に対応する
+- [x] `go movetime` に対応する
       **`go movetime <ms>`。** 対局用の時間配分ではなく「この局面をこれだけ考えて」
-      という指定で、**検討ツールが一番使うのはこれ**。今は解釈されず 0（無制限）に落ちる
+      という指定。指定の時間をそのまま使い、`btime` などが一緒にあっても優先する
 - [ ] `go infinite` を意図して扱う
       **`go infinite`。** 結果的に無制限にはなるが、意図して扱っているわけではない
       （`stop` が来るまで返さない、という契約を明示したい）
@@ -101,9 +108,10 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
       `_samples` / `_cmd` は `_` 始まりなので `go build ./...` の対象外。
       **配る exe は通常のディレクトリに置く**（他プロジェクトから import される
       可能性のある `_samples` を実体にしない）
-- [ ] `setoption` で深さなどを変えられるようにする
+- [ ] `setoption` で深さなどを変えられるようにし、`usi` の応答で宣言する
       `setoption` で深さ・スレッド数・置換表サイズを変えられるようにし、
-      `usi` 応答で `option` として宣言する（今は `setOption` が受け取るだけで宣言が無い）
+      `usi` 応答で `option` として宣言する。今は `setOption` が受け取るだけで、`usi` 応答は
+      `id name` / `id author` / `usiok` だけ（`option` の宣言が 1 つも無い）
 - [ ] ログの出力先を決める
       ログの出力先。今は**カレントディレクトリに `shogi_<pid>.log`** を作る。
       GUI から起動されると GUI 側の作業ディレクトリに散らかる
@@ -115,14 +123,14 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
 - [ ] 入玉宣言（`bestmove win`）を送れるようにする
       **入玉宣言の出口が無い。** `CanDeclareWin()`（27 点法）は実装されているのに、
       USI 側に `bestmove win` を送る経路が無い
-- [ ] `gameover`・`usinewgame` で後始末をする
-      `gameover` を無視している（`usinewgame` も何もしない）。
-      置換表の破棄など、局面が変わったときの後始末が要るなら入口はここ
-- [ ] `usi` の応答で option を宣言する
-      `usi` 応答が `id name` / `id author` / `usiok` だけ。`option` の宣言が 1 つも無い
-- [ ] 何も探索していないときの `stop` を確かめる
-      `stop` に対する `bestmove` は返るが、**`stop` 前に何も探索していない場合**の
-      挙動が未確認（`go` 直後の `stop`）
+- [x] `gameover`・`usinewgame` で後始末をする
+      どちらも受け取って何もしない。`search` は置換表を探索ごとに作るので、今は片付ける
+      ものが無い。探索をまたいで置換表を使い回すようにしたら、破棄する入口はここ
+- [x] 何も探索していないときの `stop` を確かめる
+      何も返さず、後のコマンドにも影響しない。`go` 直後の `stop` には `bestmove` を返す
+- [x] 知らないコマンドでエンジンを終わらせない
+      `ponderhit` や知らない語を受け取ると `Start` がエラーで抜け、エンジンが落ちていた。
+      ログに残して読み飛ばす
 
 ## 6. 棋力
 
@@ -130,8 +138,8 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
 
 - [ ] 評価関数（PST）の素性を決める
       PST が手作り・未調整（`AGENTS.md` の Known gaps）。まず評価関数の素性を決める
-- [ ] `Action()` の hash を差分更新にする
-      `Action()` が hash を毎回再計算している（`DoMove` だけが差分更新）
+- [x] `Action()` の hash を差分更新にする
+      `DoMove` を通すようにした
 - [ ] 無駄合いを詰み探索で枝刈りしていない
 - [ ] 定跡が無い
 
