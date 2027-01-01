@@ -164,6 +164,9 @@ func (usi *USI) run(cmd string, args ...string) error {
 	case "isready":
 		return usi.sendReady()
 	case "usinewgame":
+		if ne, ok := usi.engine.(NewGameEngine); ok {
+			ne.NewGame()
+		}
 		return nil
 	case "position":
 		return usi.setBoard(args)
@@ -213,6 +216,11 @@ func (usi *USI) sendInformation() error {
 
 	usi.send("id name " + usi.engine.GetName())
 	usi.send("id author " + usi.engine.GetAuthor())
+	if od, ok := usi.engine.(OptionDeclarer); ok {
+		for _, o := range od.Options() {
+			usi.send(o.String())
+		}
+	}
 	usi.send("usiok")
 
 	return nil
@@ -225,7 +233,7 @@ func (usi *USI) sendReady() error {
 
 // setoption name <id> value <x> をパースして保持する。
 // エンジンが OptionEngine を実装していれば転送する。
-// USI_Ponder 等の option 宣言(usi応答時)は最小実装のため行わない。
+// 宣言していない option(USI_Ponder など、GUI が常に送るもの)も転送する。
 func (usi *USI) setOption(args []string) error {
 
 	if len(args) == 0 || args[0] != "name" {
@@ -280,6 +288,17 @@ const (
 	Resign     = "resign"
 	DeclareWin = "win" //入玉宣言勝ち
 )
+
+// infiniteKey は go infinite の ctx に付ける印。
+type infiniteKey struct{}
+
+// Infinite は ctx が go infinite の探索のものかを返す。
+// 期限の無い ctx でも、go infinite(stop まで答えなくてよい)と、時間指定の無い go
+// (自分で切り上げないと終わらない)は違うので、エンジンが見分けるために使う。
+func Infinite(ctx context.Context) bool {
+	v, _ := ctx.Value(infiniteKey{}).(bool)
+	return v
+}
 
 // 現在探索中であればキャンセルする。探索中でなければ何もしない。
 func (usi *USI) stopSearch() {
@@ -393,11 +412,12 @@ func (usi *USI) goCommand(args []string) error {
 
 	usi.startSearch(limit, func(ctx context.Context) string {
 
-		best := usi.searchBest(ctx, board)
-		if infinite {
-			//読み終えても stop(または次の go・quit)までは答えない
-			<-ctx.Done()
+		if !infinite {
+			return usi.searchBest(ctx, board)
 		}
+		best := usi.searchBest(context.WithValue(ctx, infiniteKey{}, true), board)
+		//読み終えても stop(または次の go・quit)までは答えない
+		<-ctx.Done()
 		return best
 	})
 
