@@ -287,13 +287,12 @@ func TestUsesClock(t *testing.T) {
 // info の項目が全部届くこと。
 func TestInfoFields(t *testing.T) {
 	s := start(t, newEngine(""))
-	s.send("setoption name USI_Hash value 1", "setoption name DepthLimit value 4",
-		"position sfen 3pk1p2/3p1pp2/9/9/9/9/9/9/R7K b G 1", "go")
+	s.send("setoption name USI_Hash value 1", "setoption name Threads value 1", mate3Position, "go")
 	if got := s.answer(); got != "bestmove 9i5i" {
 		t.Errorf("got %q", got)
 	}
 	in := s.lastInfo()
-	if in.Depth != 4 || in.SelDepth < 4 || in.Nodes == 0 || in.ScoreMate != 3 ||
+	if in.Depth != 3 || in.SelDepth < 3 || in.Nodes == 0 || in.ScoreMate != 3 ||
 		in.HashFullPerMille == 0 || len(in.PV) == 0 {
 		t.Errorf("info=%+v", in)
 	}
@@ -329,5 +328,68 @@ func TestDefaultsAreInRange(t *testing.T) {
 		if err != nil || n < o.Min || n > o.Max {
 			t.Errorf("%+v", o)
 		}
+	}
+}
+
+const (
+	mate3Position = "position sfen 3pk1p2/3p1pp2/9/9/9/9/9/9/R7K b G 1"
+	//王手されていて、飛車を取るしかない
+	onlyMovePosition = "position sfen 4k4/9/9/9/9/9/9/1r7/K8 b - 1"
+)
+
+// 詰みを証明したら、時間が余っていても指すこと。
+func TestAnswersEarlyOnMate(t *testing.T) {
+	for _, cmd := range []string{"go byoyomi 60000", "go movetime 60000", "go"} {
+		t.Run(cmd, func(t *testing.T) {
+			e := newEngine("")
+			e.thinkTime = time.Minute
+			s := start(t, e)
+			s.send(mate3Position, cmd)
+			//時間いっぱい読めば waitLimit を超えて落ちる
+			if got := s.answer(); got != "bestmove 9i5i" {
+				t.Errorf("got %q", got)
+			}
+			if in := s.lastInfo(); in.ScoreMate != 3 || in.Depth > 3 {
+				t.Errorf("info=%+v", in)
+			}
+		})
+	}
+}
+
+// 合法手が 1 つなら、対局ではすぐ指し、検討では読み続けること。
+func TestOnlyMove(t *testing.T) {
+	s := start(t, newEngine(""))
+
+	s.send(onlyMovePosition, "go byoyomi 60000")
+	if got := s.answer(); got != "bestmove 9i8h" {
+		t.Errorf("got %q", got)
+	}
+	if in := s.lastInfo(); in.Depth != 1 || len(in.PV) != 1 {
+		t.Errorf("info=%+v", in)
+	}
+
+	begin := time.Now()
+	s.send("go movetime 300")
+	s.answer()
+	if d := time.Since(begin); d < 300*time.Millisecond || s.lastInfo().Depth <= 1 {
+		t.Errorf("movetime: answered after %v at depth %d", d, s.lastInfo().Depth)
+	}
+}
+
+// go infinite では、詰みを証明しても stop まで答えないこと。
+func TestInfiniteHoldsMate(t *testing.T) {
+	s := start(t, newEngine(""))
+	s.send(mate3Position, "go infinite", "isready")
+	if got := s.answer(); got != "readyok" {
+		t.Fatalf("got %q", got)
+	}
+	time.Sleep(200 * time.Millisecond)
+	s.send("isready")
+	if got := s.answer(); got != "readyok" {
+		t.Fatalf("answered before stop: %q", got)
+	}
+	s.send("stop")
+	if got := s.answer(); got != "bestmove 9i5i" {
+		t.Errorf("got %q", got)
 	}
 }

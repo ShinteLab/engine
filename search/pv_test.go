@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/ShinteLab/engine"
@@ -255,5 +256,69 @@ func TestParallelNodesIncludeAllWorkers(t *testing.T) {
 	}
 	if !more {
 		t.Error("nodes of the other workers are never included")
+	}
+}
+
+// StopAtMate は、詰みを証明した深さで読むのをやめること。詰みが無ければ最後まで読むこと。
+func TestStopAtMate(t *testing.T) {
+	best := collectBest(t, pvMate3)
+	for _, p := range []struct {
+		name, pos  string
+		mate, last int
+	}{
+		{"win in 1", "sfen 4k4/9/4P4/9/9/9/9/9/4K4 b G 1", 1, 1},
+		{"win in 3", pvMate3, 3, 3},
+		{"lose in 2", pvMate3 + " moves " + best, -2, 2},
+		{"no mate", shogi.StartPos, 0, 5},
+	} {
+		for _, parallel := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/parallel=%v", p.name, parallel), func(t *testing.T) {
+				var last Info
+				res, err := BestContext(context.Background(), pvBoard(t, p.pos), Options{
+					Depth: 5, TT: true, Parallel: parallel, Workers: 4, StopAtMate: true,
+					Info: func(i Info) { last = i },
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if last.Mate != p.mate || res.Score != last.ScoreCP {
+					t.Errorf("mate=%d score=%d/%d, want mate %d", last.Mate, res.Score, last.ScoreCP, p.mate)
+				}
+				//並列ではほかの worker が先に深く読んだ値が入り、早い深さで見つかることがある
+				if last.Depth != p.last && !(parallel && p.mate != 0 && last.Depth <= p.last) {
+					t.Errorf("stopped at depth %d, want %d", last.Depth, p.last)
+				}
+			})
+		}
+	}
+}
+
+func collectBest(t *testing.T, pos string) string {
+	t.Helper()
+	res, err := Best(pvBoard(t, pos), Options{Depth: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Action.String()
+}
+
+// 読んだ深さより長い詰みでは、やめないこと。
+func TestDoneNeedsProof(t *testing.T) {
+	for _, tc := range []struct {
+		stop         bool
+		depth, score int
+		want         bool
+	}{
+		{true, 3, MateScore - 3, true},
+		{true, 4, MateScore - 3, true},
+		{true, 2, MateScore - 3, false},
+		{true, 2, -(MateScore - 2), true},
+		{true, 1, -(MateScore - 2), false},
+		{true, 9, 5000, false},
+		{false, 3, MateScore - 3, false},
+	} {
+		if got := (Options{StopAtMate: tc.stop}).done(tc.depth, tc.score); got != tc.want {
+			t.Errorf("stop=%v depth=%d score=%d: %v, want %v", tc.stop, tc.depth, tc.score, got, tc.want)
+		}
 	}
 }

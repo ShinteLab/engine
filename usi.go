@@ -300,6 +300,18 @@ func Infinite(ctx context.Context) bool {
 	return v
 }
 
+// gameKey は対局用の go の ctx に付ける印。
+type gameKey struct{}
+
+// InGame は ctx が、持ち時間の付いた対局用の go の探索のものかを返す。
+// go movetime・go infinite・時間指定の無い go は検討とみなすので false。
+// 対局なら考えるまでもない局面で早く指してよいが、検討では評価値と読み筋が要るので、
+// エンジンが見分けるために使う。
+func InGame(ctx context.Context) bool {
+	v, _ := ctx.Value(gameKey{}).(bool)
+	return v
+}
+
 // 現在探索中であればキャンセルする。探索中でなければ何もしない。
 func (usi *USI) stopSearch() {
 	usi.mu.Lock()
@@ -396,7 +408,8 @@ func (usi *USI) goCommand(args []string) error {
 		return fmt.Errorf("go error: position is not set")
 	}
 
-	if isGameGo(args) && usi.nowBoard.CanDeclareWin() {
+	game := isGameGo(args)
+	if game && usi.nowBoard.CanDeclareWin() {
 		usi.startSearch(0, func(context.Context) string {
 			return "bestmove " + DeclareWin
 		})
@@ -413,7 +426,7 @@ func (usi *USI) goCommand(args []string) error {
 	usi.startSearch(limit, func(ctx context.Context) string {
 
 		if !infinite {
-			return usi.searchBest(ctx, board)
+			return usi.searchBest(context.WithValue(ctx, gameKey{}, game), board)
 		}
 		best := usi.searchBest(context.WithValue(ctx, infiniteKey{}, true), board)
 		//読み終えても stop(または次の go・quit)までは答えない

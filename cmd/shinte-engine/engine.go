@@ -167,6 +167,7 @@ func (e *engine) GetBest(b *shogi.Board) (*shogi.Action, error) {
 }
 
 // GetBestContext は ctx の期限(持ち時間)か stop まで、DepthLimit の深さを上限に読む。
+// 詰みを証明できたときと、対局で合法手が 1 つしか無いときは、時間が余っていても指す。
 func (e *engine) GetBestContext(ctx context.Context, b *shogi.Board, info func(shogi.Info)) (*shogi.Action, error) {
 
 	set, table := e.begin()
@@ -176,8 +177,13 @@ func (e *engine) GetBestContext(ctx context.Context, b *shogi.Board, info func(s
 		Parallel: set.threads > 1,
 		Workers:  set.threads,
 		Table:    table,
+
+		StopAtMate: true,
 	}
-	if set.depthLimit > 0 {
+	if shogi.InGame(ctx) && len(b.Candidate()) == 1 {
+		//選びようが無い。評価値を出すために 1 手だけ読む
+		opt.Depth = 1
+	} else if set.depthLimit > 0 {
 		opt.Depth = set.depthLimit
 	} else if _, ok := ctx.Deadline(); !ok && !shogi.Infinite(ctx) {
 		//go だけ・持ち時間が全部 0 など、止まるきっかけが何も無い

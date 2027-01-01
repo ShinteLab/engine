@@ -163,3 +163,43 @@ func TestInfinite(t *testing.T) {
 		}
 	}
 }
+
+// 持ち時間の付いた go だけを対局とみなすこと。
+func TestInGame(t *testing.T) {
+	if shogi.InGame(context.Background()) {
+		t.Error("InGame(Background) = true")
+	}
+
+	en := &gameEngine{got: make(chan bool, 1)}
+	h := startHarness(t, en)
+	h.send(t, "position startpos")
+	for _, tc := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"go", false},
+		{"go infinite", false},
+		{"go movetime 1000", false},
+		{"go btime 1000 wtime 1000 movetime 1000", false},
+		{"go btime 1000 wtime 1000 infinite", false},
+		{"go btime 0 wtime 0", true},
+		{"go byoyomi 1000", true},
+	} {
+		h.send(t, tc.cmd)
+		if got := <-en.got; got != tc.want {
+			t.Errorf("%s: InGame = %v, want %v", tc.cmd, got, tc.want)
+		}
+		h.send(t, "stop")
+		h.expect(t, "bestmove 7g7f")
+	}
+}
+
+type gameEngine struct {
+	noMoveEngine
+	got chan bool
+}
+
+func (e *gameEngine) GetBestContext(ctx context.Context, b *shogi.Board, info func(shogi.Info)) (*shogi.Action, error) {
+	e.got <- shogi.InGame(ctx)
+	return shogi.NewAction("7g7f"), nil
+}

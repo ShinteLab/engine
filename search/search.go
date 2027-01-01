@@ -49,6 +49,9 @@ type Options struct {
 	// 前の探索の結果も使うので、関係の無い局面に移るときは Clear すること。
 	Table *Table
 
+	// 勝ち負けの詰みを証明できたら、それより深くは読まずに返す。
+	StopAtMate bool
+
 	Movetime time.Duration // 0=無制限。指定時は BestContext 内で ctx に deadline を重ねる
 	Info     func(Info)    // 反復深化の各深さ完了時に呼ばれる(nilなら未使用)
 }
@@ -62,6 +65,14 @@ func (o Options) table() *Table {
 		return NewTable(defaultTableMB)
 	}
 	return nil
+}
+
+// 深さ depth の結果 score で、読むのをやめてよいか。
+// 深さ depth では depth 手以内の詰みを全部調べているので、それ以内の詰みなら手数も確定している。
+// 置換表や静止探索から出た depth より長い詰みは、もっと短い詰みが残りうるのでやめない。
+func (o Options) done(depth, score int) bool {
+	m := mateIn(score)
+	return o.StopAtMate && m != 0 && max(m, -m) <= depth
 }
 
 // 探索結果
@@ -231,12 +242,12 @@ func BestContext(ctx context.Context, b *shogi.Board, opt Options) (Result, erro
 
 	s := newSearcher(opt.table())
 
-	return iterativeDeepen(ctx, b, actions, depth, s, opt.Info)
+	return iterativeDeepen(ctx, b, actions, depth, s, opt)
 }
 
 // 単一スレッドの反復深化ループ本体。Parallel=false の BestContext と、
 // Lazy SMP の worker0 で共用する。
-func iterativeDeepen(ctx context.Context, b *shogi.Board, actions []*shogi.Action, maxDepth int, s *searcher, info func(Info)) (Result, error) {
+func iterativeDeepen(ctx context.Context, b *shogi.Board, actions []*shogi.Action, maxDepth int, s *searcher, opt Options) (Result, error) {
 
 	var final Result
 	for d := 1; d <= maxDepth; d++ {
@@ -253,8 +264,11 @@ func iterativeDeepen(ctx context.Context, b *shogi.Board, actions []*shogi.Actio
 			final = res
 			actions = reorderWithBest(actions, res.Action)
 
-			if info != nil {
-				info(s.newInfo(d, res, atomic.LoadInt64(&s.nodes)))
+			if opt.Info != nil {
+				opt.Info(s.newInfo(d, res, atomic.LoadInt64(&s.nodes)))
+			}
+			if opt.done(d, res.Score) {
+				break
 			}
 		}
 	}
@@ -346,8 +360,8 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 						opt.Info(s.newInfo(d, res, totalNodes(searchers)))
 					}
 
-					if d == depth {
-						//主workerが目標深さを完了したので全workerを打ち切る
+					if d == depth || opt.done(d, res.Score) {
+						//主workerが目標深さを完了した(か、詰みを証明した)ので全workerを打ち切る
 						cancelWorkers()
 					}
 				}
