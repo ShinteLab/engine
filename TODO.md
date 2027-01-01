@@ -90,7 +90,7 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 
 ## 3. `go` のパラメータが足りない（`usi.go` の `parseGoTime`）
 
-読んでいるのは `infinite` / `movetime` / `btime` / `wtime` / `byoyomi` / `binc` / `winc`。
+読んでいるのは `infinite` / `depth` / `nodes` / `movetime` / `btime` / `wtime` / `byoyomi` / `binc` / `winc`。
 
 - [x] `go movetime` に対応する
       **`go movetime <ms>`。** 対局用の時間配分ではなく「この局面をこれだけ考えて」
@@ -100,8 +100,10 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
       `info` は待たずに流す。USI 層で待つので、`GetBest` だけのエンジンでも同じ。
       ikkyoku は解析を常に `go infinite` で投げるので、早く読み切る局面（詰みなど）でも
       同梱エンジンは指定の秒数いっぱいかかる
-- [ ] `go depth`・`go nodes` に対応する
-      `go depth <n>` / `go nodes <n>`
+- [x] `go depth`・`go nodes` に対応する
+      上限は `GoLimits(ctx)` でエンジンに渡る（時間と違って USI 層では止められないので、守るのは
+      エンジン）。`cmd/shinte-engine` は `search.Options` の `Depth`・`Nodes` に渡す。時間や `stop` とも
+      一緒に使え、早いほうで止まる。1 スレッドなら `go nodes` は何度でも同じ読みになる
 - [ ] `go ponder`・`ponderhit` に対応する
       `go ponder` / `ponderhit`（`AGENTS.md` の Known gaps にもある）
 
@@ -153,6 +155,12 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 
 **ikkyoku から見ると、ここが「使えるかどうか」を決める。**
 
+- [x] 変更の前後で強さを比べられるようにする
+      `cmd/usi-match`。2 つの exe を、同じ序盤から先後を入れ替えて対局させ、勝率とレーティング差を出す
+      （使い方は `AGENTS.md`）。**強くするための変更は、これで確かめてから入れること**
+- [ ] 探索を深くする
+      null move・LMR など、一般的な枝刈りが入っていない（今は 2 秒で深さ 6 前後）。
+      評価関数より先に効きそう。1 つずつ入れて `usi-match` で確かめる
 - [ ] 評価関数（PST）の素性を決める
       PST が手作り・未調整（`AGENTS.md` の Known gaps）。まず評価関数の素性を決める
 - [x] `Action()` の hash を差分更新にする

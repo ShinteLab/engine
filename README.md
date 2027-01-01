@@ -49,6 +49,8 @@ go build -o _dist/think.exe _cmd/think.go
 - _samples/checkmate.go 王手を回避するエンジン
 - _samples/thinking.go 4階層の予測を行うエンジン
 
+作ったエンジンどうしを対局させて強さを比べるには、`go run ./cmd/usi-match -h` を見てください。
+
 自分のプログラムから使うときは、次で取得します。
 
 ```bash
