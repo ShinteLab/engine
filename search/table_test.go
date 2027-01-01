@@ -46,10 +46,12 @@ func TestHashFullSmallTable(t *testing.T) {
 
 // 渡した表が探索をまたいで使われ、Clear で最初の状態に戻ること。
 func TestTableIsReused(t *testing.T) {
+	//初期局面は null move で 1 回目から読む量が少なく、使い回した差が見えにくい
+	const pos = "startpos moves 7g7f 3c3d 2g2f 8c8d"
 	table := NewTable(1)
 	total := func() int64 {
 		//TT を立てなくても、渡した表が使われる
-		infos, _ := collectInfos(t, shogi.StartPos, Options{Depth: 4, Table: table})
+		infos, _ := collectInfos(t, pos, Options{Depth: 4, Table: table})
 		return infos[len(infos)-1].Nodes
 	}
 	first := total()

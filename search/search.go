@@ -5,6 +5,7 @@ package search
 import (
 	"context"
 	"errors"
+	"math"
 	"runtime"
 	"slices"
 	"sort"
@@ -56,6 +57,10 @@ type Options struct {
 	// MultiPV が 2 以上でも、2 番手以降の詰みは待たない。
 	StopAtMate bool
 
+	// 結果が変わりうる枝刈り(null move・LMR)を使わず、αβ だけで読む。遅いので検証用。
+	// 枝刈りをすると、1 手ずつ独立に読んだ値などとは一致しなくなる。
+	Exact bool
+
 	// 読むノード数の上限。0 は無制限。Parallel でなければ、ちょうどこの数で打ち切るので、
 	// 同じ局面・同じ置換表から読めば、実行のたびに同じ結果になる。
 	// Parallel なら全 worker の合計で見る(worker ごとにときどき数えるので、少し超える)。
@@ -105,7 +110,8 @@ func (o Options) report(lines []line, nodes int64, tt *Table) {
 }
 
 // 深さ depth の結果 score で、読むのをやめてよいか。
-// 深さ depth では depth 手以内の詰みを全部調べているので、それ以内の詰みなら手数も確定している。
+// 深さ depth では depth 手以内の詰みをほぼ調べ終えているので、それ以内の詰みが出たらやめてよい
+// (null move で見落とすことがあるのは「まだ詰みを見つけていない」ほうだけで、出た詰みは正しい)。
 // 置換表や静止探索から出た depth より長い詰みは、もっと短い詰みが残りうるのでやめない。
 func (o Options) done(depth, score int) bool {
 	m := mateIn(score)
@@ -149,6 +155,12 @@ type searcher struct {
 
 	//ノード数の上限。無ければ nil
 	limit *nodeLimit
+
+	//Options.Exact
+	exact bool
+
+	//次に入るノードが null move の直後か。入ったノードが読んですぐ戻す
+	afterNull bool
 
 	//今の候補の探索で到達した最大の ply。searchRoot の始めに戻す
 	selDepth int
@@ -316,6 +328,7 @@ func BestContext(ctx context.Context, b *shogi.Board, opt Options) (Result, erro
 	}
 
 	s := newSearcher(opt.table())
+	s.exact = opt.Exact
 	if opt.Nodes > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
@@ -399,6 +412,7 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 	searchers := make([]*searcher, workers)
 	for w := range searchers {
 		searchers[w] = newSearcher(tt)
+		searchers[w].exact = opt.Exact
 	}
 	if opt.Nodes > 0 {
 		limit := newNodeLimit(opt.Nodes, cancelWorkers, searchers)
@@ -584,6 +598,9 @@ func searchRoot(ctx context.Context, b *shogi.Board, actions []*shogi.Action, de
 // s.tt が nil の場合は置換表を使わない。
 func (s *searcher) negamax(ctx context.Context, b *shogi.Board, depth, ply int, alpha, beta int, nodes *int64) int {
 
+	afterNull := s.afterNull
+	s.afterNull = false
+
 	if s.limit != nil && s.limit.reached(atomic.LoadInt64(nodes)) {
 		return 0
 	}
@@ -623,6 +640,10 @@ func (s *searcher) negamax(ctx context.Context, b *shogi.Board, depth, ply int, 
 		return s.quiesce(ctx, b, alpha, beta, ply, 0, nodes)
 	}
 
+	if !afterNull && s.nullMoveCutoff(ctx, b, depth, ply, beta, nodes) {
+		return beta
+	}
+
 	actions := b.Candidate()
 	if len(actions) == 0 {
 		//合法手が無い場合は詰み(王手されていない場合もステイルメイト相当として
@@ -634,15 +655,29 @@ func (s *searcher) negamax(ctx context.Context, b *shogi.Board, depth, ply int, 
 	moverIdx := b.Turn().Index()
 	s.orderMovesWithHeuristics(actions, ttBest, ply, moverIdx)
 
+	//王手されているときは、どの手も玉の生き死にに関わるので浅くしない
+	canReduce := !s.exact && depth >= lmrMinDepth && len(actions) > lmrMinMoves && !b.InCheck()
+
 	best := -infScore
 	var bestMove *shogi.Action
-	for _, a := range actions {
+	for i, a := range actions {
 		u, ok := b.DoMove(a)
 		if !ok {
 			continue
 		}
 
-		score := -s.negamax(ctx, b, depth-1, ply+1, -beta, -alpha, nodes)
+		reduction := 0
+		if canReduce && i >= lmrMinMoves && a.Enemy() == nil && !a.Promotes() && !b.InCheck() {
+			reduction = lmrReduction(depth, i)
+		}
+		score := 0
+		if reduction > 0 {
+			//alpha を超えるかどうかだけを、浅く読んで確かめる
+			score = -s.negamax(ctx, b, max(depth-1-reduction, 0), ply+1, -alpha-1, -alpha, nodes)
+		}
+		if reduction == 0 || (score > alpha && ctx.Err() == nil) {
+			score = -s.negamax(ctx, b, depth-1, ply+1, -beta, -alpha, nodes)
+		}
 
 		b.UndoMove(u)
 
@@ -679,6 +714,65 @@ func (s *searcher) negamax(ctx context.Context, b *shogi.Board, depth, ply int, 
 	}
 
 	return best
+}
+
+const (
+	//LMR(late move reductions)を使う、残りの深さの下限
+	lmrMinDepth = 2
+	//並べ替えた順で、ここまでの手は浅くしない
+	lmrMinMoves = 4
+)
+
+// lmrTable は、残りの深さと手の順番ごとの、浅くする手数。
+var lmrTable = func() (t [32][128]int) {
+	for d := 1; d < len(t); d++ {
+		for i := 1; i < len(t[d]); i++ {
+			t[d][i] = max(1, int(0.5+math.Log(float64(d))*math.Log(float64(i))/2))
+		}
+	}
+	return t
+}()
+
+// lmrReduction は LMR で何手浅く読むかを返す。手は良さそうな順に並べてあるので、
+// 後ろの静かな手(取らない・成らない・王手でない手)が最善なことは少ない。
+// 浅く読んで alpha を超えたら、元の深さで読み直すので、良い手を見落としにくい。
+func lmrReduction(depth, index int) int {
+	return lmrTable[min(depth, len(lmrTable)-1)][min(index, len(lmrTable[0])-1)]
+}
+
+const (
+	//null move を試す、残りの深さの下限
+	nullMoveMinDepth = 2
+	//null move の後を、残りの深さからさらに何手浅く読むか
+	nullMoveReduction = 3
+)
+
+// nullMoveCutoff は null move 枝刈り。手番を相手に渡して浅く読んでも beta 以上なら、
+// 実際に指せばもっと良くなるはずなので、この局面は読まなくてよい(true を返す)。
+//
+// 使わない場面:
+//   - 王手されているとき(パスすると玉を取られる)
+//   - 直前も null move だったとき(手番が戻って、同じ局面を浅く読むだけになる)
+//   - beta が詰みの値のとき。パスの結果で詰みを決めると、詰みの手数が嘘になる
+//   - 今の評価値が beta に届いていないとき。パスして届くことはまず無い
+//
+// 将棋には、動くと損になるだけの局面(チェスの zugzwang)がほとんど無いので、
+// パスして良いなら指しても良い、と考えてよい。
+func (s *searcher) nullMoveCutoff(ctx context.Context, b *shogi.Board, depth, ply, beta int, nodes *int64) bool {
+
+	if s.exact || depth < nullMoveMinDepth || beta >= mateThreshold || beta <= -mateThreshold {
+		return false
+	}
+	if b.InCheck() || eval(b) < beta {
+		return false
+	}
+
+	b.DoNullMove()
+	s.afterNull = true
+	score := -s.negamax(ctx, b, max(depth-1-nullMoveReduction, 0), ply+1, -beta, -beta+1, nodes)
+	b.UndoNullMove()
+
+	return score >= beta && ctx.Err() == nil
 }
 
 // ply における killer 手を記録する(先頭2枠、同一手の重複記録はしない)。

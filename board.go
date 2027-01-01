@@ -410,6 +410,28 @@ func (b *Board) DoMove(a *Action) (Undo, bool) {
 	return u, true
 }
 
+// DoNullMove は、指さずに手番だけを相手に渡す(探索の null move 用。実際の手ではない)。
+// 王手されているときに呼ばないこと(玉を取られる局面になる)。UndoNullMove で必ず戻す。
+//
+// hash と履歴は DoMove と同じように進める。履歴の位置の偶奇が手番と対応していないと、
+// Repetition の判定が狂うため。
+func (b *Board) DoNullMove() {
+	b.turn = b.turn.Next()
+	b.num++
+	b.hash ^= zobristTurn
+	b.history = append(b.history, b.hash)
+	b.checkHistory = append(b.checkHistory, false)
+}
+
+// UndoNullMove は直前の DoNullMove を元へ戻す。
+func (b *Board) UndoNullMove() {
+	b.turn = b.turn.Next()
+	b.num--
+	b.hash ^= zobristTurn
+	b.history = b.history[:len(b.history)-1]
+	b.checkHistory = b.checkHistory[:len(b.checkHistory)-1]
+}
+
 // DoMove で適用した手を完全に元へ戻す。
 func (b *Board) UndoMove(u Undo) {
 

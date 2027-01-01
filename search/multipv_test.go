@@ -95,7 +95,7 @@ func TestMultiPVMatchesIndependentSearch(t *testing.T) {
 						t.Fatalf("DoMove(%s) failed", a)
 					}
 					var nodes int64
-					score := -newSearcher(nil).negamax(context.Background(), b, depth-1, 1, -infScore, infScore, &nodes)
+					score := -(&searcher{exact: true}).negamax(context.Background(), b, depth-1, 1, -infScore, infScore, &nodes)
 					b.UndoMove(u)
 					exact[a.String()] = score
 					sorted = append(sorted, score)
@@ -103,7 +103,7 @@ func TestMultiPVMatchesIndependentSearch(t *testing.T) {
 				slices.Sort(sorted)
 				slices.Reverse(sorted)
 
-				groups, res := collectLines(t, context.Background(), pos, Options{Depth: depth, MultiPV: n})
+				groups, res := collectLines(t, context.Background(), pos, Options{Depth: depth, MultiPV: n, Exact: true})
 				if len(groups) != depth {
 					t.Fatalf("got %d depths, want %d", len(groups), depth)
 				}
@@ -170,7 +170,8 @@ func TestMultiPVLines(t *testing.T) {
 }
 
 // 候補が 1 つのときは、MultiPV を足す前とまったく同じ結果になること。
-// 値は MultiPV を足す前のコードで採ったもの。
+// 値は MultiPV を足す前のコードで採ったもの。枝刈りを足すとノード数は変わるので、Exact で比べる
+// (Exact が枝刈りを全部切れていることも、これで分かる)。
 func TestSingleLineIsUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		pos    string
@@ -224,7 +225,7 @@ func TestSingleLineIsUnchanged(t *testing.T) {
 	} {
 		for _, n := range []int{0, 1} {
 			t.Run(fmt.Sprintf("%s/tt=%v/%d", tc.pos, tc.tt, n), func(t *testing.T) {
-				infos, res := collectInfos(t, tc.pos, Options{Depth: len(tc.infos), TT: tc.tt, MultiPV: n})
+				infos, res := collectInfos(t, tc.pos, Options{Depth: len(tc.infos), TT: tc.tt, MultiPV: n, Exact: true})
 				if got := fmt.Sprintf("%s %d %d", res.Action, res.Score, res.Nodes); got != tc.result {
 					t.Errorf("result=%q, want %q", got, tc.result)
 				}

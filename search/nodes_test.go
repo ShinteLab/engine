@@ -90,7 +90,7 @@ func TestNodesDoesNotStoreAfterCut(t *testing.T) {
 			}
 			cancel()
 		}, nil)
-		s.negamax(ctx, pvBoard(t, shogi.StartPos), 4, 1, -infScore, infScore, &s.nodes)
+		s.negamax(ctx, pvBoard(t, bishopsInHand), 4, 1, -infScore, infScore, &s.nodes)
 		if atCut == nil {
 			t.Fatalf("n=%d: the search finished before the cut", n)
 		}

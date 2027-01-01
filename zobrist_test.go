@@ -235,3 +235,40 @@ func TestActionFailureKeepsHash(t *testing.T) {
 		t.Errorf("hash or turn changed by a failed Action()")
 	}
 }
+
+// null move の hash が全再計算と一致し、戻せば盤・hash・手番・千日手の判定まで元どおりになること。
+func TestNullMoveRestores(t *testing.T) {
+	r := rand.New(rand.NewSource(20270103))
+	b, err := shogi.NewBoard(shogi.StartPos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tried := 0
+	for p := 0; p < 200; p++ {
+		if !b.InCheck() {
+			tried++
+			before, hash, turn := b.Copy(), b.Hash(), b.Turn()
+			b.DoNullMove()
+			if b.Turn() == turn || b.Hash() == hash {
+				t.Fatalf("ply %d: the turn did not change", p)
+			}
+			if want := shogi.ExportBoardComputeHash(b); b.Hash() != want {
+				t.Fatalf("ply %d: hash=%d, want %d (recomputed)", p, b.Hash(), want)
+			}
+			b.UndoNullMove()
+			if fmt.Sprintf("%#v", b) != fmt.Sprintf("%#v", before) || b.Hash() != hash || b.Turn() != turn || b.Repetition() != before.Repetition() {
+				t.Fatalf("ply %d: the board is not restored", p)
+			}
+		}
+		actions := b.Candidate()
+		if len(actions) == 0 {
+			break
+		}
+		if !b.Action(actions[r.Intn(len(actions))]) {
+			t.Fatal("Action() failed")
+		}
+	}
+	if tried < 50 {
+		t.Errorf("only %d positions were tried", tried)
+	}
+}
