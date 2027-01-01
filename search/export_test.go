@@ -14,3 +14,5 @@ func ExportNegamax(ctx context.Context, b *shogi.Board, depth, ply, alpha, beta 
 }
 
 var ExportEval = eval
+
+var ExportMateIn = mateIn

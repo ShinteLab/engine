@@ -15,9 +15,9 @@ type Engine interface {
 type Info struct {
 	Depth   int
 	ScoreCP int
-	Nodes   int64
+	Nodes   int64 // 探索を始めてからの合計(USI 層が nps の計算に使う)
 	PV      []*Action
-	Mate    int
+	Mate    int // 詰みまでの手数。正=手番側の勝ち、負=負け、0=詰みではない(ScoreCP を使う)
 }
 
 // ctx によるキャンセル・info 通知に対応した拡張エンジンインターフェース。

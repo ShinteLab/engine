@@ -18,9 +18,20 @@ import (
 type Info struct {
 	Depth   int
 	ScoreCP int
-	Nodes   int64
+	Nodes   int64 // 深さ 1 からの合計(Parallel 時は worker0 の分だけ)
 	PV      []*shogi.Action
-	Mate    int
+	Mate    int // 詰みまでの手数。正=手番側の勝ち、負=負け、0=詰みではない
+}
+
+// 深さ depth を完了したときの Info を作る。nodes は深さ 1 からの合計。
+func newInfo(depth int, res Result, nodes int64) Info {
+	return Info{
+		Depth:   depth,
+		ScoreCP: res.Score,
+		Nodes:   nodes,
+		PV:      []*shogi.Action{res.Action},
+		Mate:    mateIn(res.Score),
+	}
 }
 
 // 探索オプション
@@ -38,7 +49,7 @@ type Options struct {
 type Result struct {
 	Action *shogi.Action
 	Score  int
-	Nodes  int64 // 訪問ノード数
+	Nodes  int64 // 訪問ノード数(最後に完了した深さの分)
 }
 
 // 合法手が1つも無い(詰み/ステイルメイト相当)場合に返すエラー
@@ -131,6 +142,7 @@ func BestContext(ctx context.Context, b *shogi.Board, opt Options) (Result, erro
 func iterativeDeepen(ctx context.Context, b *shogi.Board, actions []*shogi.Action, maxDepth int, s *searcher, info func(Info)) (Result, error) {
 
 	var final Result
+	var nodes int64
 	for d := 1; d <= maxDepth; d++ {
 
 		//深さ1は(呼び出し元がすでに期限切れのctxを渡していても)必ず
@@ -140,18 +152,14 @@ func iterativeDeepen(ctx context.Context, b *shogi.Board, actions []*shogi.Actio
 		}
 
 		res := searchRoot(ctx, b, actions, d, s)
+		nodes += res.Nodes
 
 		if res.Action != nil {
 			final = res
 			actions = reorderWithBest(actions, res.Action)
 
 			if info != nil {
-				info(Info{
-					Depth:   d,
-					ScoreCP: res.Score,
-					Nodes:   res.Nodes,
-					PV:      []*shogi.Action{res.Action},
-				})
+				info(newInfo(d, res, nodes))
 			}
 		}
 	}
@@ -217,6 +225,7 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 
 			//worker0は1から、他workerは開始深さを+1ずつずらす
 			startDepth := 1 + w
+			var nodes int64
 
 			for d := startDepth; d <= depth; d++ {
 
@@ -225,6 +234,7 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 				}
 
 				res := searchRoot(workerCtx, nb, localActions, d, s)
+				nodes += res.Nodes
 				if res.Action == nil {
 					continue
 				}
@@ -237,12 +247,7 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 					mu.Unlock()
 
 					if opt.Info != nil {
-						opt.Info(Info{
-							Depth:   d,
-							ScoreCP: res.Score,
-							Nodes:   res.Nodes,
-							PV:      []*shogi.Action{res.Action},
-						})
+						opt.Info(newInfo(d, res, nodes))
 					}
 
 					if d == depth {

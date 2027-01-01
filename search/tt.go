@@ -54,6 +54,19 @@ func (tt *transTable) index(key uint64) uint64 {
 // 十分小さいマージンを取っている。
 const mateThreshold = MateScore - 10000
 
+// ルートの探索スコアを、詰みまでの手数に直す(USI の score mate と同じ向き)。
+// 手番側の勝ちなら正、負けなら負、詰みのスコアでなければ 0 を返す。
+// 連続王手の千日手による勝ち負けも詰みと同じスコアなので、手数として返る。
+func mateIn(score int) int {
+	if score >= mateThreshold {
+		return MateScore - score
+	}
+	if score <= -mateThreshold {
+		return -(MateScore + score)
+	}
+	return 0
+}
+
 // 探索中のスコア(ply=ルートからの距離に依存する)を、
 // 置換表に保存する ply 非依存のスコアに変換する。
 func toTTScore(score, ply int) int32 {

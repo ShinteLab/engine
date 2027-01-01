@@ -189,7 +189,11 @@ func (usi *USI) run(cmd string, args ...string) error {
 		usi.stopSearch()
 		return nil
 	}
-	return fmt.Errorf("invalid command.[%s]", cmd)
+
+	//知らないコマンド(未対応の ponderhit を含む)は読み飛ばす。
+	//GUI が独自のコマンドを送ってきただけでエンジンを終わらせない。
+	logger().Warn(fmt.Sprintf("unknown command [%s]", cmd))
+	return nil
 }
 
 func (usi *USI) wait() (string, error) {
@@ -376,9 +380,12 @@ func (usi *USI) goCommand(args []string) error {
 		var action *Action
 		var err error
 
+		//順番待ちを含めず、探索を始めた時点から測る
+		start := time.Now()
+
 		if ce, ok := usi.engine.(ContextEngine); ok {
 			action, err = ce.GetBestContext(ctx, board, func(info Info) {
-				usi.send(formatInfo(info))
+				usi.send(formatInfo(info, time.Since(start)))
 			})
 		} else {
 			action, err = usi.engine.GetBest(board)
@@ -461,7 +468,9 @@ func (usi *USI) mateCommand(args []string) error {
 }
 
 // info 行を USI プロトコル形式にフォーマットする。
-func formatInfo(info Info) string {
+// elapsed は探索を始めてからの経過時間。1ms に満たない間は nps を省く。
+// pv は行末まで手が並ぶ項目なので、必ず最後に置く。
+func formatInfo(info Info, elapsed time.Duration) string {
 
 	pvStrs := make([]string, 0, len(info.PV))
 	for _, a := range info.PV {
@@ -471,19 +480,30 @@ func formatInfo(info Info) string {
 		pvStrs = append(pvStrs, a.String())
 	}
 
-	buf := fmt.Sprintf("info depth %d score cp %d nodes %d", info.Depth, info.ScoreCP, info.Nodes)
+	score := fmt.Sprintf("cp %d", info.ScoreCP)
+	if info.Mate != 0 {
+		score = fmt.Sprintf("mate %d", info.Mate)
+	}
+
+	ms := elapsed.Milliseconds()
+	buf := fmt.Sprintf("info depth %d score %s nodes %d time %d", info.Depth, score, info.Nodes, ms)
+	if ms > 0 {
+		buf += fmt.Sprintf(" nps %d", info.Nodes*1000/ms)
+	}
 	if len(pvStrs) > 0 {
 		buf += " pv " + strings.Join(pvStrs, " ")
 	}
 	return buf
 }
 
-// go btime/wtime/byoyomi/binc/winc をパースし、簡易な時間配分で
-// Movetime を計算する: 持ち時間/40 + byoyomiの80% + increment。
+// go の時間指定をパースし、この 1 手に使う時間を返す。
+// movetime があればその時間をそのまま使う(他の時間指定より優先する)。
+// 無ければ btime/wtime/byoyomi/binc/winc から簡易な時間配分で計算する:
+// 持ち時間/40 + byoyomiの80% + increment。
 // パースできる時間指定が無ければ 0(無制限)を返す。
 func parseGoTime(args []string, turn TurnType) time.Duration {
 
-	var btime, wtime, byoyomi, binc, winc int64
+	var btime, wtime, byoyomi, binc, winc, movetime int64
 	for i := 0; i < len(args)-1; i++ {
 		v, err := strconv.ParseInt(args[i+1], 10, 64)
 		if err != nil {
@@ -500,7 +520,13 @@ func parseGoTime(args []string, turn TurnType) time.Duration {
 			binc = v
 		case "winc":
 			winc = v
+		case "movetime":
+			movetime = v
 		}
+	}
+
+	if movetime > 0 {
+		return time.Duration(movetime) * time.Millisecond
 	}
 
 	var own, inc int64

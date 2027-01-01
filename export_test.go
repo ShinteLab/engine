@@ -21,6 +21,10 @@ var ExportBoardParse = (*Board).parse
 var ExportBoardPseudoCandidate = (*Board).pseudoCandidate
 var ExportBoardComputeHash = (*Board).computeHash
 
+// USI
+var ExportFormatInfo = formatInfo
+var ExportParseGoTime = parseGoTime
+
 // CampBoard
 var ExportCampBoardCanBit = (*CampBoard).canBit
 var ExportCampBoardSet = (*CampBoard).set
