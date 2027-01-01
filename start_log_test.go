@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ShinteLab/engine"
 )
@@ -157,4 +158,82 @@ func TestStartWithLogFileKeepsName(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cache, "shinte-engine")); !os.IsNotExist(err) {
 		t.Errorf("the cache directory is used: %v", err)
 	}
+}
+
+// 既定のフォルダでは、作ったものを含めて新しい 10 個だけを残し、ほかのファイルには触らないこと。
+// StartWithLogFile では何も消さないこと。
+func TestStartPrunesOldLogs(t *testing.T) {
+	const old = 15
+
+	setup := func(t *testing.T) string {
+		dir := filepath.Join(setCacheDir(t, filepath.Join(t.TempDir(), "cache")), "shinte-engine")
+		//名前はログに合うがフォルダ
+		if err := os.MkdirAll(filepath.Join(dir, "shogi_1.log"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write := func(name string, age time.Duration) {
+			path := filepath.Join(dir, name)
+			if err := os.WriteFile(path, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().Add(-age)
+			if err := os.Chtimes(path, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		//番号が大きいほど古い(名前の順と新しさの順を逆にしておく)
+		for i := 1; i <= old; i++ {
+			write(fmt.Sprintf("shogi_%d.log", 900000000+i), time.Duration(i)*time.Hour)
+		}
+		for _, name := range []string{"memo.txt", "shogi_x.log", "shogi_2.log.bak", "my_shogi_2.log"} {
+			write(name, 1000*time.Hour)
+		}
+		return dir
+	}
+	remaining := func(t *testing.T, dir string) map[string]bool {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := map[string]bool{}
+		for _, e := range entries {
+			names[e.Name()] = true
+		}
+		return names
+	}
+
+	t.Run("Start", func(t *testing.T) {
+		dir := setup(t)
+		stdout, _ := runStart(t, func() error { return shogi.Start(&engine{}) })
+		expectUSIOK(t, stdout)
+
+		got := remaining(t, dir)
+		for i := 1; i <= old; i++ {
+			name := fmt.Sprintf("shogi_%d.log", 900000000+i)
+			if want := i <= 9; got[name] != want {
+				t.Errorf("%s remains = %v, want %v", name, got[name], want)
+			}
+		}
+		for _, name := range []string{
+			fmt.Sprintf("shogi_%d.log", os.Getpid()),
+			"shogi_1.log", "memo.txt", "shogi_x.log", "shogi_2.log.bak", "my_shogi_2.log",
+		} {
+			if !got[name] {
+				t.Errorf("%s is missing", name)
+			}
+		}
+	})
+
+	t.Run("StartWithLogFile", func(t *testing.T) {
+		dir := setup(t)
+		before := len(remaining(t, dir))
+		name := filepath.Join(t.TempDir(), "my.log")
+		stdout, _ := runStart(t, func() error {
+			return shogi.StartWithLogFile(&engine{}, name, slog.LevelDebug)
+		})
+		expectUSIOK(t, stdout)
+		if after := len(remaining(t, dir)); after != before {
+			t.Errorf("files in the default folder: %d -> %d", before, after)
+		}
+	})
 }

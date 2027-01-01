@@ -24,7 +24,7 @@ func Start(engine Engine) error {
 }
 
 // StartWithLevel は lv 以上のログを、利用者のキャッシュ用フォルダ（os.UserCacheDir）の
-// shinte-engine/shogi_<プロセス ID>.log へ書く。
+// shinte-engine/shogi_<プロセス ID>.log へ書く。そのフォルダのログは新しい 10 個だけ残す。
 func StartWithLevel(engine Engine, lv slog.Level) error {
 	path, err := defaultLogPath()
 	if err != nil {

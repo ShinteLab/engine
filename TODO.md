@@ -120,7 +120,7 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
 - [x] ログの出力先を決める
       利用者のキャッシュ用フォルダ（`os.UserCacheDir()`。Windows は `%LOCALAPPDATA%`）の
       `shinte-engine/shogi_<pid>.log`。場所を変えるときは `StartWithLogFile`。
-      ⚠️ 起動のたびに 1 つ増え、古いものは消さないので溜まり続ける
+      起動のたびに 1 つ増えるので、新しい 10 個だけ残して古いものは消す
 - [ ] 名前・バージョン・作者を埋める
       名前・バージョン・作者を埋める（`_samples` は "thinking Engine" / "0.0.0"）
 
