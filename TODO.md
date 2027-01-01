@@ -34,8 +34,8 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 1 の MultiPV は「無いと ikkyoku の中核が作れない」として最優先にしていたが、今は外部エンジンに
 MultiPV を頼めるので、**ikkyoku の中核はここで止まらない。** 最優先からは外した。
 
-次に何から進めるかは決めていない。案は **4（exe として配る）**を先にし、検討に使うのに要る
-2 の `pv` を合わせて入れること（同じく要る `score mate` と `movetime` は済み）。
+次に何から進めるかは決めていない。案は **4（exe として配る）**を先にすること
+（検討に使うのに要る `score mate`・`pv`・`movetime` は済み）。
 
 ---
 
@@ -59,27 +59,30 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
 必要がある（一般的な実装では aspiration + 除外リスト）。単に上位 N 個を拾うだけでは
 順位も評価値も嘘になる。
 
-## 2. `info` 行が痩せている（`usi.go` の `formatInfo`）
+## 2. `info` 行（`usi.go` の `formatInfo`）
 
 今出しているのは
-`info depth <d> score <cp <v>|mate <n>> nodes <n> time <ms> [nps <n>] [pv <手>]`。
+`info depth <d> [seldepth <n>] score <cp <v>|mate <n>> nodes <n> time <ms> [nps <n>] [hashfull <n>] [pv <手>…]`。
+
+⚠️ `search.Info` を `shogi.Info` に詰め替えるエンジンは、`Mate`・`SelDepth`・`HashFull` も写すこと
+（写さなければ 0 のままで、その項目は出ない）。
 
 - [x] 詰みを `score mate` で出す
       `search` が `Info.Mate` に詰みまでの手数（勝ちは正、負けは負）を入れ、0 でなければ
-      `score mate <n>` で出す。`ScoreCP` には今までどおり `MateScore - ply` の生値が入る。
-      ⚠️ `search.Info` を `shogi.Info` に詰め替えるエンジンは `Mate` も写すこと
+      `score mate <n>` で出す。`ScoreCP` には今までどおり `MateScore - ply` の生値が入る
 - [x] `info` に経過時間（`time`）を出す
       探索を始めてからの時間を USI 層で測る（前の探索の終わりを待った分は含めない）
 - [x] `info` に `nps` を出す
       `nodes` と `time` から計算する。1ms に満たない間は省く。このために `Info.Nodes` を
       深さごとの数から、深さ 1 からの合計に変えた
-- [ ] 並列探索の `nodes`・`nps` に全 worker の分を入れる
-      Lazy SMP のときは worker0 の分しか数えていないので、実際より小さく出る
-- [ ] `info` に `seldepth`・`hashfull` を出す
-      どちらも探索側で数える必要がある
-- [ ] 読み筋（`pv`）を 2 手目以降も出す
-      **`pv` が 1 手しかない。** `iterativeDeepen` が `PV: []*Action{res.Action}` を
-      渡しているだけで、置換表から読み筋を復元していない。**読み筋は検討 UI の本体**
+- [x] 並列探索の `nodes`・`nps` に全 worker の分を入れる
+      worker ごとに数え、worker0 が `info` を出すときに探索中の分も含めて合計する
+- [x] `info` に `seldepth`・`hashfull` を出す
+      `seldepth` はその深さで到達した最大の手数（静止探索を含む。並列時は worker0 の分）。
+      `hashfull` は置換表の先頭 1000 エントリを見た使用率
+- [x] 読み筋（`pv`）を 2 手目以降も出す
+      最善手から置換表をたどって復元する。値の確定したエントリだけを使い、合法手と照合する。
+      上書きされたエントリに当たるとそこで切れるので、深さより短いことがある。静止探索の手は入らない
 - [ ] `info string` を出せるようにする
       `info string`（エンジン側の任意メッセージ。デバッグに効く）
 
