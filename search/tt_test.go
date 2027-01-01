@@ -40,7 +40,7 @@ func TestEncodeDecodeMoveRoundTrip(t *testing.T) {
 	}
 }
 
-// Stage K-1: 複数goroutineが同一のtransTableへ並行してstore/probeを
+// Stage K-1: 複数goroutineが同一のTableへ並行してstore/probeを
 // 繰り返しても、probeが返す(check^data==keyが成立した)エントリの内容が
 // 常にkeyと整合していることを確認するストレステスト。
 //
@@ -53,7 +53,7 @@ func TestEncodeDecodeMoveRoundTrip(t *testing.T) {
 // 無いはずである。
 func TestTransTableConcurrentStoreProbeConsistency(t *testing.T) {
 
-	tt := newTransTable()
+	tt := NewTable(defaultTableMB)
 
 	const workers = 8
 	const iterations = 20000
@@ -96,7 +96,7 @@ func TestTransTableConcurrentStoreProbeConsistency(t *testing.T) {
 // 基本的な健全性)ことも合わせて確認する。
 func TestTransTableStoreThenProbeSingleThreaded(t *testing.T) {
 
-	tt := newTransTable()
+	tt := NewTable(defaultTableMB)
 
 	key := uint64(0x1234567890ABCDEF)
 	tt.store(key, 5, 0, 123, ttExact, nil)

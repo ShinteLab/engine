@@ -44,10 +44,25 @@ type Options struct {
 	Depth    int  // 探索深さ(0以下の場合は3を使う)
 	Parallel bool // Lazy SMP(複数workerが共有TTを使って同じ局面を探索)を行うか
 	Workers  int  // Parallel時のworker数(0以下ならruntime.NumCPU()と8の小さい方)
-	TT       bool // 置換表を使うか(ゼロ値=false で無効)
+	TT       bool // 置換表を使うか(ゼロ値=false で無効)。探索ごとに 16MB の表を作る
+
+	// 使い回す置換表。渡せば TT の値によらずこれを使い、中身は消さずに残す。
+	// 前の探索の結果も使うので、関係の無い局面に移るときは Clear すること。
+	Table *Table
 
 	Movetime time.Duration // 0=無制限。指定時は BestContext 内で ctx に deadline を重ねる
 	Info     func(Info)    // 反復深化の各深さ完了時に呼ばれる(nilなら未使用)
+}
+
+// この探索で使う置換表。使わないなら nil。
+func (o Options) table() *Table {
+	if o.Table != nil {
+		return o.Table
+	}
+	if o.TT {
+		return NewTable(defaultTableMB)
+	}
+	return nil
 }
 
 // 探索結果
@@ -83,7 +98,7 @@ type searcher struct {
 	//atomic の整列のため先頭に置く。
 	nodes int64
 
-	tt *transTable
+	tt *Table
 
 	//今の深さの探索で到達した最大の ply。searchRoot の始めに戻す
 	selDepth int
@@ -97,7 +112,7 @@ type searcher struct {
 	history [2][81][81]int
 }
 
-func newSearcher(tt *transTable) *searcher {
+func newSearcher(tt *Table) *searcher {
 	return &searcher{tt: tt}
 }
 
@@ -183,7 +198,7 @@ func Best(b *shogi.Board, opt Options) (Result, error) {
 // 1つも無い場合を除く)。
 //
 // opt.Movetime > 0 の場合、ctx に対して deadline を重ねる。
-// opt.TT が true の場合、置換表を使う。
+// opt.TT が true の場合、置換表を使う(opt.Table があればそれを使い回す)。
 // opt.Parallel が true の場合、Lazy SMP(opt.Workers 個の worker が
 // 同一の共有置換表を使って同じルート局面を独立に反復深化探索する。
 // worker0 が主で、その結果・Info コールバックのみを採用する)で探索する。
@@ -212,11 +227,7 @@ func BestContext(ctx context.Context, b *shogi.Board, opt Options) (Result, erro
 		return bestLazySMP(ctx, b, actions, depth, opt)
 	}
 
-	var tt *transTable
-	if opt.TT {
-		tt = newTransTable()
-	}
-	s := newSearcher(tt)
+	s := newSearcher(opt.table())
 
 	return iterativeDeepen(ctx, b, actions, depth, s, opt.Info)
 }
@@ -280,10 +291,7 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 		workers = 1
 	}
 
-	var tt *transTable
-	if opt.TT {
-		tt = newTransTable()
-	}
+	tt := opt.table()
 
 	workerCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
@@ -488,7 +496,8 @@ func (s *searcher) negamax(ctx context.Context, b *shogi.Board, depth, ply int, 
 		}
 	}
 
-	if s.tt != nil {
+	//打ち切られた後の値は途中までのものなので残さない(表は次の探索でも使われうる)
+	if s.tt != nil && ctx.Err() == nil {
 		flag := ttExact
 		if best <= origAlpha {
 			flag = ttUpper

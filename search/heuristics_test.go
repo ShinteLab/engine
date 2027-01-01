@@ -9,7 +9,7 @@ import (
 // killer/history を使わない(ttBest + 捕獲価値のみの)参照用negamax。
 // killer/historyによるノード削減効果を切り分けて確認するためだけの
 // テスト専用実装(quiesceは共通で使う)。
-func negamaxNoKillerHistory(ctx context.Context, b *shogi.Board, depth, ply, alpha, beta int, nodes *int64, tt *transTable, s *searcher) int {
+func negamaxNoKillerHistory(ctx context.Context, b *shogi.Board, depth, ply, alpha, beta int, nodes *int64, tt *Table, s *searcher) int {
 
 	*nodes++
 
@@ -96,11 +96,11 @@ func TestKillerHistoryReducesNodesAtDepth4(t *testing.T) {
 	ctx := context.Background()
 	depth := 4
 
-	full := newSearcher(newTransTable())
+	full := newSearcher(NewTable(defaultTableMB))
 	var fullNodes int64
 	full.negamax(ctx, b, depth, 0, -infScore, infScore, &fullNodes)
 
-	noKH := newSearcher(newTransTable())
+	noKH := newSearcher(NewTable(defaultTableMB))
 	var noKHNodes int64
 	negamaxNoKillerHistory(ctx, b, depth, 0, -infScore, infScore, &noKHNodes, noKH.tt, noKH)
 

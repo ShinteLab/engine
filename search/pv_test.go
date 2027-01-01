@@ -135,7 +135,7 @@ func TestPVIgnoresUnusableEntries(t *testing.T) {
 			if tc.move != "" {
 				move = shogi.NewAction(tc.move)
 			}
-			s := newSearcher(newTransTable())
+			s := newSearcher(NewTable(defaultTableMB))
 			s.tt.store(next.Hash(), 3, 1, 0, tc.flag, move)
 
 			hash, turn := b.Hash(), b.Turn()
@@ -153,7 +153,7 @@ func TestPVIgnoresUnusableEntries(t *testing.T) {
 // 置換表の手が同じ局面を繰り返していても、千日手で止まること。
 func TestPVStopsAtRepetition(t *testing.T) {
 	b := pvBoard(t, shogi.StartPos)
-	s := newSearcher(newTransTable())
+	s := newSearcher(NewTable(defaultTableMB))
 
 	cycle := []string{"2h3h", "8b7b", "3h2h", "7b8b"}
 	n := b.Copy()
@@ -188,12 +188,12 @@ func TestInfoSelDepth(t *testing.T) {
 }
 
 func TestHashFull(t *testing.T) {
-	var none *transTable
+	var none *Table
 	if got := none.hashFull(); got != 0 {
 		t.Errorf("no TT: %d, want 0", got)
 	}
 
-	tt := newTransTable()
+	tt := NewTable(defaultTableMB)
 	if got := tt.hashFull(); got != 0 {
 		t.Errorf("empty: %d, want 0", got)
 	}

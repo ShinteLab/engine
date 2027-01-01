@@ -1,6 +1,7 @@
 package search
 
 import (
+	"math/bits"
 	"sync/atomic"
 
 	"github.com/ShinteLab/core/usi"
@@ -29,23 +30,43 @@ type ttEntry struct {
 	check uint64
 }
 
-// 固定サイズ配列 + インデックスマスクによる置換表。
+// Table は置換表。固定サイズ配列 + インデックスマスクで、
 // map ではなくスライスを使うことで GC 負荷を避ける。
 // 書き込みは常時上書き(replace)方式とする。
-const ttSizeBits = 20
-const ttSize = 1 << ttSizeBits
-const ttMask = uint64(ttSize - 1)
-
-type transTable struct {
+//
+// Options.Table に渡すと、探索をまたいで使い回せる。1 回の探索の中では複数の
+// goroutine が共有してよいが、別々の探索から同時に使わないこと。
+type Table struct {
 	entries []ttEntry
+	mask    uint64 //len(entries)-1。エントリ数は 2 のべき乗
 }
 
-func newTransTable() *transTable {
-	return &transTable{entries: make([]ttEntry, ttSize)}
+const (
+	ttEntrySize = 16 //ttEntry の大きさ(バイト)
+	//探索ごとに作る置換表の大きさ(MB)
+	defaultTableMB = 16
+)
+
+// NewTable は mb MB に収まる最大の置換表を作る(1 未満は 1 とみなす)。
+// エントリ数を 2 のべき乗にするので、mb が 2 のべき乗でなければ、使うのは mb より小さい。
+func NewTable(mb int) *Table {
+	n := uint64(max(mb, 1)) << 20 / ttEntrySize
+	return newTable(bits.Len64(n) - 1)
 }
 
-func (tt *transTable) index(key uint64) uint64 {
-	return key & ttMask
+// エントリ数 2^sizeBits の置換表を作る。
+func newTable(sizeBits int) *Table {
+	n := uint64(1) << sizeBits
+	return &Table{entries: make([]ttEntry, n), mask: n - 1}
+}
+
+// Clear は中身を全部消す。この表を使う探索が動いている間に呼ばないこと。
+func (tt *Table) Clear() {
+	clear(tt.entries)
+}
+
+func (tt *Table) index(key uint64) uint64 {
+	return key & tt.mask
 }
 
 // mate スコア(詰みが絡むスコア)かどうかの判定しきい値。
@@ -198,7 +219,7 @@ func xyFromSquareIndex(sq int) (int, int) {
 // だけは可能なら返す。data/check は別々に atomic Load するため、
 // 並行書き込みと競合した場合は check^data != key となり、
 // 安全側(miss)に倒れる。
-func (tt *transTable) probe(key uint64, depth, ply, alpha, beta int) (int, *shogi.Action, bool) {
+func (tt *Table) probe(key uint64, depth, ply, alpha, beta int) (int, *shogi.Action, bool) {
 
 	e := &tt.entries[tt.index(key)]
 
@@ -242,7 +263,7 @@ func (tt *transTable) probe(key uint64, depth, ply, alpha, beta int) (int, *shog
 // Store する(順序自体は tear 検出の正しさに影響しない。読み手は必ず
 // check^data==key を検証するため、どちらの順で書いても未検証のまま
 // 誤った値が使われることはない)。
-func (tt *transTable) store(key uint64, depth, ply, score int, flag ttFlag, best *shogi.Action) {
+func (tt *Table) store(key uint64, depth, ply, score int, flag ttFlag, best *shogi.Action) {
 
 	var moveBits uint32
 	hasMove := best != nil
@@ -261,7 +282,7 @@ func (tt *transTable) store(key uint64, depth, ply, score int, flag ttFlag, best
 
 // 値が確定した(ttExact)エントリが key にあれば、その最善手を返す。無ければ nil。
 // 手がその局面で指せるかは見ないので、使う側で合法手と照合すること。
-func (tt *transTable) exactMove(key uint64) *shogi.Action {
+func (tt *Table) exactMove(key uint64) *shogi.Action {
 
 	e := &tt.entries[tt.index(key)]
 	data := atomic.LoadUint64(&e.data)
@@ -277,20 +298,21 @@ func (tt *transTable) exactMove(key uint64) *shogi.Action {
 	return decodeMove(moveBits)
 }
 
-// hashFull が見るエントリ数。1000 なら埋まっている数がそのまま千分率になる。
+// hashFull が見るエントリ数。
 const hashFullSample = 1000
 
 // 置換表の使用率を千分率で返す(先頭の一部だけを見る)。tt が nil なら 0。
-func (tt *transTable) hashFull() int {
+func (tt *Table) hashFull() int {
 	if tt == nil {
 		return 0
 	}
+	sample := tt.entries[:min(len(tt.entries), hashFullSample)]
 	used := 0
-	for i := range tt.entries[:hashFullSample] {
-		e := &tt.entries[i]
+	for i := range sample {
+		e := &sample[i]
 		if atomic.LoadUint64(&e.data) != 0 || atomic.LoadUint64(&e.check) != 0 {
 			used++
 		}
 	}
-	return used
+	return used * 1000 / len(sample)
 }

@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"errors"
 
 	"github.com/ShinteLab/engine"
 )
@@ -9,22 +10,33 @@ import (
 // ctx.Err() を確認するノード数間隔(negamaxと同じ間隔を使う)
 const mateCancelCheckInterval = cancelCheckInterval
 
+// ErrMateDepth は、手数の上限で打ち切ったために詰みの有無が分からなかったことを表す。
+var ErrMateDepth = errors.New("search: mate search reached the depth limit")
+
+// mateSearch は 1 回の詰み探索の状態。
+type mateSearch struct {
+	nodes int64
+	//手数が足りずに調べ残した王手があったか。深さを変えるたびに戻す
+	cut bool
+}
+
 // Mate は現手番側が maxDepth 手以内(奇数手)で相手玉を詰ませられるかを
 // 素朴な AND-OR 深さ優先探索(反復深化)で調べる。
 // df-pn 等の高度なアルゴリズムは過剰実装のため採用しない。
 // 無駄合い(意味の無い合駒)の除外は実装しない(スコープ外)。
 //
 // 詰む場合は攻方・玉方交互の手順を返す(found=true)。
-// 詰まない、または maxDepth 手以内に詰みが見つからない場合は found=false。
+// 詰まないと分かった場合(王手を全部調べても詰まない)は found=false, err=nil。
+// maxDepth 手以内には無いが、その先は調べていない場合は found=false, err=ErrMateDepth。
 // ctx がキャンセルされた場合は found=false, err=ctx.Err() を返す
-// (この場合、結果は「詰みなし」を意味しない。呼び出し側で区別すること)。
+// (エラーの場合、結果は「詰みなし」を意味しない。呼び出し側で区別すること)。
 func Mate(ctx context.Context, b *shogi.Board, maxDepth int) ([]*shogi.Action, bool, error) {
 
 	if maxDepth <= 0 {
 		maxDepth = 1
 	}
 
-	var nodes int64
+	var s mateSearch
 
 	//1, 3, 5, ... と手数を伸ばしながら最短の詰みを探す
 	for depth := 1; depth <= maxDepth; depth += 2 {
@@ -33,7 +45,8 @@ func Mate(ctx context.Context, b *shogi.Board, maxDepth int) ([]*shogi.Action, b
 			return nil, false, ctx.Err()
 		}
 
-		moves, ok := mateOr(ctx, b, depth, &nodes)
+		s.cut = false
+		moves, ok := s.or(ctx, b, depth)
 
 		if ctx.Err() != nil {
 			//探索途中で打ち切られた場合、oksの結果は信頼できないため
@@ -44,21 +57,26 @@ func Mate(ctx context.Context, b *shogi.Board, maxDepth int) ([]*shogi.Action, b
 		if ok {
 			return moves, true, nil
 		}
+		if !s.cut {
+			//調べ残しが無いので、手数を伸ばしても詰まない
+			return nil, false, nil
+		}
 	}
 
-	return nil, false, nil
+	return nil, false, ErrMateDepth
 }
 
 // 攻方ノード(OR): 王手になる手のいずれかで詰みに至れば成功。
 // depth は残り手数(攻方の手を含む)。
-func mateOr(ctx context.Context, b *shogi.Board, depth int, nodes *int64) ([]*shogi.Action, bool) {
+func (s *mateSearch) or(ctx context.Context, b *shogi.Board, depth int) ([]*shogi.Action, bool) {
 
-	*nodes++
-	if *nodes%mateCancelCheckInterval == 0 && ctx.Err() != nil {
+	s.nodes++
+	if s.nodes%mateCancelCheckInterval == 0 && ctx.Err() != nil {
 		return nil, false
 	}
 
 	if depth <= 0 {
+		s.cut = true
 		return nil, false
 	}
 
@@ -85,11 +103,12 @@ func mateOr(ctx context.Context, b *shogi.Board, depth int, nodes *int64) ([]*sh
 
 		if depth == 1 {
 			//王手はしたが即詰みではなく、これ以上深さの余裕が無い
+			s.cut = true
 			b.UndoMove(u)
 			continue
 		}
 
-		subMoves, ok2 := mateAnd(ctx, b, depth-1, nodes)
+		subMoves, ok2 := s.and(ctx, b, depth-1)
 		b.UndoMove(u)
 		if ok2 {
 			moves := make([]*shogi.Action, 0, len(subMoves)+1)
@@ -105,10 +124,10 @@ func mateOr(ctx context.Context, b *shogi.Board, depth int, nodes *int64) ([]*sh
 // 玉方ノード(AND): すべての応手が詰みに至る場合のみ詰み成立。
 // 合法手が無い場合は(呼び出し元でチェック済みのはずだが)詰み扱いとする。
 // depth は残り手数(玉方の手を含む)。
-func mateAnd(ctx context.Context, b *shogi.Board, depth int, nodes *int64) ([]*shogi.Action, bool) {
+func (s *mateSearch) and(ctx context.Context, b *shogi.Board, depth int) ([]*shogi.Action, bool) {
 
-	*nodes++
-	if *nodes%mateCancelCheckInterval == 0 && ctx.Err() != nil {
+	s.nodes++
+	if s.nodes%mateCancelCheckInterval == 0 && ctx.Err() != nil {
 		return nil, false
 	}
 
@@ -128,7 +147,7 @@ func mateAnd(ctx context.Context, b *shogi.Board, depth int, nodes *int64) ([]*s
 			continue
 		}
 
-		subMoves, ok2 := mateOr(ctx, b, depth-1, nodes)
+		subMoves, ok2 := s.or(ctx, b, depth-1)
 		b.UndoMove(u)
 
 		if !ok2 {
