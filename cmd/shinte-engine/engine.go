@@ -31,6 +31,7 @@ const (
 	optThreads    = "Threads"
 	optHash       = "USI_Hash"
 	optDepthLimit = "DepthLimit"
+	optMultiPV    = "MultiPV"
 )
 
 // settings は setoption で変わる値。
@@ -38,6 +39,7 @@ type settings struct {
 	threads    int //並列に読む数
 	hashMB     int //置換表の大きさ(MB)
 	depthLimit int //読む深さの上限。0 なら上限なし
+	multiPV    int //候補の手をいくつ出すか
 }
 
 // engine は配布用のエンジン本体。
@@ -74,6 +76,7 @@ func newEngine(version string) *engine {
 		set: settings{
 			threads: min(runtime.NumCPU(), 8),
 			hashMB:  16,
+			multiPV: 1,
 		},
 	}
 }
@@ -95,6 +98,7 @@ func (e *engine) Options() []shogi.Option {
 		spin(optThreads, def.threads, 1, 256),
 		spin(optHash, def.hashMB, 1, 1024),
 		spin(optDepthLimit, def.depthLimit, 0, maxDepth),
+		spin(optMultiPV, def.multiPV, 1, 128),
 	}
 }
 
@@ -127,6 +131,8 @@ func (e *engine) SetOption(name, value string) {
 			e.set.hashMB = n
 		case optDepthLimit:
 			e.set.depthLimit = n
+		case optMultiPV:
+			e.set.multiPV = n
 		}
 		return
 	}
@@ -168,19 +174,22 @@ func (e *engine) GetBest(b *shogi.Board) (*shogi.Action, error) {
 
 // GetBestContext は ctx の期限(持ち時間)か stop まで、DepthLimit の深さを上限に読む。
 // 詰みを証明できたときと、対局で合法手が 1 つしか無いときは、時間が余っていても指す。
+// ただし検討で複数の候補を出しているときは、1 番手が詰みでも、残りの候補を読み続ける。
 func (e *engine) GetBestContext(ctx context.Context, b *shogi.Board, info func(shogi.Info)) (*shogi.Action, error) {
 
 	set, table := e.begin()
+	onlyMove := len(b.Candidate()) == 1
 
 	opt := search.Options{
 		Depth:    maxDepth,
 		Parallel: set.threads > 1,
 		Workers:  set.threads,
 		Table:    table,
+		MultiPV:  set.multiPV,
 
-		StopAtMate: true,
+		StopAtMate: shogi.InGame(ctx) || set.multiPV == 1 || onlyMove,
 	}
-	if shogi.InGame(ctx) && len(b.Candidate()) == 1 {
+	if shogi.InGame(ctx) && onlyMove {
 		//選びようが無い。評価値を出すために 1 手だけ読む
 		opt.Depth = 1
 	} else if set.depthLimit > 0 {
@@ -194,6 +203,7 @@ func (e *engine) GetBestContext(ctx context.Context, b *shogi.Board, info func(s
 			info(shogi.Info{
 				Depth:    i.Depth,
 				SelDepth: i.SelDepth,
+				MultiPV:  i.MultiPV,
 				ScoreCP:  i.ScoreCP,
 				Nodes:    i.Nodes,
 				PV:       i.PV,

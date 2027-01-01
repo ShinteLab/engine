@@ -27,6 +27,8 @@ func TestFormatInfo(t *testing.T) {
 			"info depth 1 score cp 0 nodes 30 time 0 pv 7g7f"},
 		{"seldepth and hashfull", shogi.Info{Depth: 3, SelDepth: 9, ScoreCP: 12, Nodes: 5000, HashFull: 42, PV: pv}, 250 * time.Millisecond,
 			"info depth 3 seldepth 9 score cp 12 nodes 5000 time 250 nps 20000 hashfull 42 pv 7g7f 3c3d"},
+		{"multipv", shogi.Info{Depth: 3, SelDepth: 9, MultiPV: 2, ScoreCP: 12, Nodes: 5000, HashFull: 42, PV: pv}, 250 * time.Millisecond,
+			"info depth 3 seldepth 9 multipv 2 score cp 12 nodes 5000 time 250 nps 20000 hashfull 42 pv 7g7f 3c3d"},
 		{"no pv", shogi.Info{Depth: 1, Nodes: 30}, time.Millisecond,
 			"info depth 1 score cp 0 nodes 30 time 1 nps 30000"},
 	}

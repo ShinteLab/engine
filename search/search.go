@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -15,27 +16,25 @@ import (
 )
 
 // 反復深化の各深さ完了時に呼ばれる情報コールバック向けの構造体。
+// Options.MultiPV が 2 以上なら、1 つの深さにつき候補の数だけ、順位の順に呼ばれる。
 type Info struct {
-	Depth    int
-	SelDepth int // この深さの探索で到達した最大の手数(静止探索を含む。Parallel 時は worker0 の分)
+	Depth    int // この候補を読んだ深さ。打ち切られた深さでは、候補ごとに違うことがある
+	SelDepth int // この候補の探索で到達した最大の手数(静止探索を含む。Parallel 時は worker0 の分)
+	MultiPV  int // 候補の順位(1 が最善)。Options.MultiPV が 2 以上のときだけ入る。それ以外は 0
 	ScoreCP  int
-	Nodes    int64           // 深さ 1 からの合計(Parallel 時は全 worker の合計)
-	PV       []*shogi.Action // 読み筋。1 手目は最善手で、続きは置換表から復元する(置換表なしなら 1 手)
+	Nodes    int64           // 深さ 1 からの合計(Parallel 時は全 worker の合計。候補ごとではない)
+	PV       []*shogi.Action // 読み筋。1 手目は候補の手で、続きは置換表から復元する(置換表なしなら 1 手)
 	Mate     int             // 詰みまでの手数。正=手番側の勝ち、負=負け、0=詰みではない
 	HashFull int             // 置換表の使用率(千分率。置換表なしなら 0)
 }
 
-// 深さ depth を完了したときの Info を作る。nodes は深さ 1 からの合計。
-func (s *searcher) newInfo(depth int, res Result, nodes int64) Info {
-	return Info{
-		Depth:    depth,
-		SelDepth: s.selDepth,
-		ScoreCP:  res.Score,
-		Nodes:    nodes,
-		PV:       s.pv,
-		Mate:     mateIn(res.Score),
-		HashFull: s.tt.hashFull(),
-	}
+// line は 1 つの深さで読んだ候補 1 つ。
+type line struct {
+	action   *shogi.Action
+	score    int
+	depth    int
+	selDepth int
+	pv       []*shogi.Action
 }
 
 // 探索オプション
@@ -49,11 +48,16 @@ type Options struct {
 	// 前の探索の結果も使うので、関係の無い局面に移るときは Clear すること。
 	Table *Table
 
-	// 勝ち負けの詰みを証明できたら、それより深くは読まずに返す。
+	// 候補の手をいくつ読むか。0 と 1 は最善手だけ。合法手より多ければ合法手の数になる。
+	// 2 番手以降も正確な評価値を付けるため、増やした分だけ同じ時間で読める深さは浅くなる。
+	MultiPV int
+
+	// 最善手で勝ち負けの詰みを証明できたら、それより深くは読まずに返す。
+	// MultiPV が 2 以上でも、2 番手以降の詰みは待たない。
 	StopAtMate bool
 
 	Movetime time.Duration // 0=無制限。指定時は BestContext 内で ctx に deadline を重ねる
-	Info     func(Info)    // 反復深化の各深さ完了時に呼ばれる(nilなら未使用)
+	Info     func(Info)    // 反復深化の各深さ完了時に、候補の数だけ呼ばれる(nilなら未使用)
 }
 
 // この探索で使う置換表。使わないなら nil。
@@ -65,6 +69,34 @@ func (o Options) table() *Table {
 		return NewTable(defaultTableMB)
 	}
 	return nil
+}
+
+// 候補をいくつ読むか。
+func (o Options) lineCount(actions []*shogi.Action) int {
+	return min(max(o.MultiPV, 1), len(actions))
+}
+
+// 1 つの深さの候補を、順位の順に Info へ渡す。nodes は深さ 1 からの合計。
+func (o Options) report(lines []line, nodes int64, tt *Table) {
+	if o.Info == nil {
+		return
+	}
+	hashFull := tt.hashFull()
+	for i, l := range lines {
+		info := Info{
+			Depth:    l.depth,
+			SelDepth: l.selDepth,
+			ScoreCP:  l.score,
+			Nodes:    nodes,
+			PV:       l.pv,
+			Mate:     mateIn(l.score),
+			HashFull: hashFull,
+		}
+		if o.MultiPV >= 2 {
+			info.MultiPV = i + 1
+		}
+		o.Info(info)
+	}
 }
 
 // 深さ depth の結果 score で、読むのをやめてよいか。
@@ -79,7 +111,7 @@ func (o Options) done(depth, score int) bool {
 type Result struct {
 	Action *shogi.Action
 	Score  int
-	Nodes  int64 // 訪問ノード数(最後に完了した深さの分)
+	Nodes  int64 // 訪問ノード数(最後に完了した深さの、全部の候補の分)
 }
 
 // 合法手が1つも無い(詰み/ステイルメイト相当)場合に返すエラー
@@ -110,10 +142,10 @@ type searcher struct {
 
 	tt *Table
 
-	//今の深さの探索で到達した最大の ply。searchRoot の始めに戻す
+	//今の候補の探索で到達した最大の ply。searchRoot の始めに戻す
 	selDepth int
 
-	//今の深さの最善手の読み筋。searchRoot が最善手を決めるたびに控える
+	//今の候補の読み筋。searchRoot が最善手を決めるたびに控える
 	pv []*shogi.Action
 
 	//ply毎の killer 手(beta カットを起こした捕獲でも ttBest でもない手)。
@@ -215,6 +247,8 @@ func Best(b *shogi.Board, opt Options) (Result, error) {
 // opt.Parallel が true の場合、Lazy SMP(opt.Workers 個の worker が
 // 同一の共有置換表を使って同じルート局面を独立に反復深化探索する。
 // worker0 が主で、その結果・Info コールバックのみを採用する)で探索する。
+// opt.MultiPV が 2 以上の場合、上位の候補をその数だけ読んで Info に渡す
+// (返すのは 1 番手だけ)。
 // 静止探索(quiesce)は常時有効(depth==0でevalの代わりに呼ぶ)。
 func BestContext(ctx context.Context, b *shogi.Board, opt Options) (Result, error) {
 
@@ -245,11 +279,11 @@ func BestContext(ctx context.Context, b *shogi.Board, opt Options) (Result, erro
 	return iterativeDeepen(ctx, b, actions, depth, s, opt)
 }
 
-// 単一スレッドの反復深化ループ本体。Parallel=false の BestContext と、
-// Lazy SMP の worker0 で共用する。
+// 単一スレッドの反復深化ループ本体(Parallel=false の BestContext)。
 func iterativeDeepen(ctx context.Context, b *shogi.Board, actions []*shogi.Action, maxDepth int, s *searcher, opt Options) (Result, error) {
 
 	var final Result
+	var lines []line
 	for d := 1; d <= maxDepth; d++ {
 
 		//深さ1は(呼び出し元がすでに期限切れのctxを渡していても)必ず
@@ -258,18 +292,16 @@ func iterativeDeepen(ctx context.Context, b *shogi.Board, actions []*shogi.Actio
 			break
 		}
 
-		res := searchRoot(ctx, b, actions, d, s)
+		next, res := s.searchDepth(ctx, b, actions, d, opt.lineCount(actions), lines)
+		if next == nil {
+			continue
+		}
+		lines, final = next, res
+		actions = reorderWithLines(actions, lines)
 
-		if res.Action != nil {
-			final = res
-			actions = reorderWithBest(actions, res.Action)
-
-			if opt.Info != nil {
-				opt.Info(s.newInfo(d, res, atomic.LoadInt64(&s.nodes)))
-			}
-			if opt.done(d, res.Score) {
-				break
-			}
+		opt.report(lines, atomic.LoadInt64(&s.nodes), s.tt)
+		if opt.done(d, res.Score) {
+			break
 		}
 	}
 
@@ -337,6 +369,7 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 
 			//worker0は1から、他workerは開始深さを+1ずつずらす
 			startDepth := 1 + w
+			var lines []line
 
 			for d := startDepth; d <= depth; d++ {
 
@@ -344,11 +377,13 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 					break
 				}
 
-				res := searchRoot(workerCtx, nb, localActions, d, s)
-				if res.Action == nil {
+				//補助の worker も同じ数の候補を読み、2 番手以降の置換表も埋める
+				next, res := s.searchDepth(workerCtx, nb, localActions, d, opt.lineCount(localActions), lines)
+				if next == nil {
 					continue
 				}
-				localActions = reorderWithBest(localActions, res.Action)
+				lines = next
+				localActions = reorderWithLines(localActions, lines)
 
 				if w == 0 {
 					mu.Lock()
@@ -356,9 +391,7 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 					haveResult = true
 					mu.Unlock()
 
-					if opt.Info != nil {
-						opt.Info(s.newInfo(d, res, totalNodes(searchers)))
-					}
+					opt.report(lines, totalNodes(searchers), tt)
 
 					if d == depth || opt.done(d, res.Score) {
 						//主workerが目標深さを完了した(か、詰みを証明した)ので全workerを打ち切る
@@ -381,6 +414,69 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 	}
 
 	return final, nil
+}
+
+// 1 つの深さを探索し、上位 n 個の候補を返す。prev は前の深さの候補。
+//
+// αβ では最善手以外の値は上限しか分からないので、上位 n 個を拾うだけでは順位も評価値も
+// 正しくならない。k 番目の候補は、それまでに選んだ手を除いて、全幅の窓で読み直して決める。
+//
+// 途中で打ち切られたときは、1 番手は読めた範囲の最善を使い(actions の先頭は前の深さの
+// 最善手なので、それより悪い手にはならない)、2 番手以降は読み終えたものだけを使う。
+// 足りない分は prev で埋める。新しい候補が 1 つも無ければ nil を返す。
+//
+// Result は 1 番手。Nodes は全部の候補の合計。
+func (s *searcher) searchDepth(ctx context.Context, b *shogi.Board, actions []*shogi.Action, depth, n int, prev []line) ([]line, Result) {
+
+	before := atomic.LoadInt64(&s.nodes)
+	lines := make([]line, 0, n)
+
+	rest := actions
+	for len(lines) < n {
+		res := searchRoot(ctx, b, rest, depth, s)
+		canceled := ctx.Err() != nil
+		if res.Action == nil || (canceled && len(lines) > 0) {
+			break
+		}
+		lines = append(lines, line{
+			action: res.Action, score: res.Score, depth: depth, pv: s.pv,
+			//ほかの worker や前の候補が読んだ値が置換表にあると、自分ではほとんど読まずに済む。
+			//それでも読み筋の長さまでは読まれている
+			selDepth: max(s.selDepth, len(s.pv)),
+		})
+		if canceled {
+			break
+		}
+		if len(lines) < n {
+			rest = without(rest, res.Action)
+		}
+	}
+	if len(lines) == 0 {
+		return nil, Result{}
+	}
+
+	//置換表の値は読んだ順で変わるので、後の候補のほうが高くなることがある
+	sort.SliceStable(lines, func(i, j int) bool { return lines[i].score > lines[j].score })
+
+	return fillLines(lines, prev, n), Result{
+		Action: lines[0].action,
+		Score:  lines[0].score,
+		Nodes:  atomic.LoadInt64(&s.nodes) - before,
+	}
+}
+
+// 候補が n 個に足りなければ、前の深さの候補から、まだ無い手を順に足す。
+// 足した候補の深さは前のままで、評価値も前の深さのものなので、降順に並ぶとは限らない。
+func fillLines(lines, prev []line, n int) []line {
+	for _, p := range prev {
+		if len(lines) >= n {
+			break
+		}
+		if !slices.ContainsFunc(lines, func(l line) bool { return l.action == p.action }) {
+			lines = append(lines, p)
+		}
+	}
+	return lines
 }
 
 // 単一スレッドでのルート探索
@@ -626,20 +722,29 @@ func (s *searcher) heuristicOrderValue(a, ttBest *shogi.Action, ply, moverIdx in
 	return 0
 }
 
-// 反復深化用: 前回の最善手を先頭に並べ替える(それ以外の順序は維持)。
-func reorderWithBest(actions []*shogi.Action, best *shogi.Action) []*shogi.Action {
-
-	if best == nil {
-		return actions
-	}
+// 反復深化用: 前の深さの候補を順位の順で先頭に並べ替える(それ以外の順序は維持)。
+func reorderWithLines(actions []*shogi.Action, lines []line) []*shogi.Action {
 
 	out := make([]*shogi.Action, 0, len(actions))
-	out = append(out, best)
+	for _, l := range lines {
+		out = append(out, l.action)
+	}
+	top := out
 	for _, a := range actions {
-		if a == best {
-			continue
+		if !slices.Contains(top, a) {
+			out = append(out, a)
 		}
-		out = append(out, a)
+	}
+	return out
+}
+
+// actions から a を除いたものを返す(actions は変えない)。
+func without(actions []*shogi.Action, a *shogi.Action) []*shogi.Action {
+	out := make([]*shogi.Action, 0, len(actions))
+	for _, c := range actions {
+		if c != a {
+			out = append(out, c)
+		}
 	}
 	return out
 }

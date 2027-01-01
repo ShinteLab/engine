@@ -116,6 +116,7 @@ func TestUSIResponse(t *testing.T) {
 		{"Threads", strconv.Itoa(newEngine("").set.threads), 1, 256},
 		{"USI_Hash", "16", 1, 1024},
 		{"DepthLimit", "0", 0, 127},
+		{"MultiPV", "1", 1, 128},
 	}
 	for _, w := range want {
 		line := s.answer()
@@ -134,20 +135,23 @@ func TestSetOption(t *testing.T) {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	defer slog.SetDefault(prev)
 
-	base := settings{threads: 2, hashMB: 32, depthLimit: 5}
+	base := settings{threads: 2, hashMB: 32, depthLimit: 5, multiPV: 2}
 	for _, tc := range []struct {
 		name, value string
 		want        settings
 	}{
-		{"Threads", "4", settings{4, 32, 5}},
-		{"Threads", "0", settings{1, 32, 5}},
-		{"Threads", "1000", settings{256, 32, 5}},
-		{"USI_Hash", "64", settings{2, 64, 5}},
-		{"USI_Hash", "-5", settings{2, 1, 5}},
-		{"USI_Hash", "99999999999999999999999", settings{2, 1024, 5}},
-		{"USI_Hash", "-99999999999999999999999", settings{2, 1, 5}},
-		{"DepthLimit", "0", settings{2, 32, 0}},
-		{"DepthLimit", "128", settings{2, 32, 127}},
+		{"Threads", "4", settings{4, 32, 5, 2}},
+		{"Threads", "0", settings{1, 32, 5, 2}},
+		{"Threads", "1000", settings{256, 32, 5, 2}},
+		{"USI_Hash", "64", settings{2, 64, 5, 2}},
+		{"USI_Hash", "-5", settings{2, 1, 5, 2}},
+		{"USI_Hash", "99999999999999999999999", settings{2, 1024, 5, 2}},
+		{"USI_Hash", "-99999999999999999999999", settings{2, 1, 5, 2}},
+		{"DepthLimit", "0", settings{2, 32, 0, 2}},
+		{"DepthLimit", "128", settings{2, 32, 127, 2}},
+		{"MultiPV", "3", settings{2, 32, 5, 3}},
+		{"MultiPV", "0", settings{2, 32, 5, 1}},
+		{"MultiPV", "500", settings{2, 32, 5, 128}},
 		//数でない値と、知らない名前は無視する
 		{"Threads", "", base},
 		{"Threads", "many", base},
@@ -391,5 +395,66 @@ func TestInfiniteHoldsMate(t *testing.T) {
 	s.send("stop")
 	if got := s.answer(); got != "bestmove 9i5i" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// 最後に出た候補の組を返す。
+func (s *session) lastLines() []usi.Info {
+	s.t.Helper()
+	for i := len(s.infos) - 1; i >= 0; i-- {
+		if s.infos[i].MultiPV == 1 {
+			return s.infos[i:]
+		}
+	}
+	s.t.Fatal("no multipv info")
+	return nil
+}
+
+// MultiPV を増やすと候補がその数だけ出て、bestmove が 1 番手と一致し、1 に戻すと元どおりになること。
+func TestMultiPV(t *testing.T) {
+	s := start(t, newEngine(""))
+	s.send("setoption name DepthLimit value 4", "setoption name MultiPV value 3", "position startpos", "go")
+	best := s.answer()
+	lines := s.lastLines()
+	if len(lines) != 3 {
+		t.Fatalf("got %d lines, want 3", len(lines))
+	}
+	seen := map[string]bool{}
+	for k, in := range lines {
+		if in.MultiPV != k+1 || in.Depth != 4 || len(in.PV) == 0 || seen[in.PV[0]] {
+			t.Errorf("rank %d: %+v", k+1, in)
+			continue
+		}
+		seen[in.PV[0]] = true
+	}
+	if best != "bestmove "+lines[0].PV[0] {
+		t.Errorf("got %q, want rank 1 %s", best, lines[0].PV[0])
+	}
+
+	s.send("setoption name MultiPV value 1", "go")
+	s.answer()
+	for _, in := range s.infos {
+		if in.MultiPV != 0 {
+			t.Errorf("multipv is sent for a single line: %+v", in)
+		}
+	}
+}
+
+// 複数の候補を出しているとき、1 番手の詰みで止まるのは対局だけで、検討では時間まで読むこと。
+func TestMultiPVMate(t *testing.T) {
+	s := start(t, newEngine(""))
+	s.send("setoption name MultiPV value 3", mate3Position, "go byoyomi 60000")
+	//時間いっぱい読めば waitLimit を超えて落ちる
+	if got := s.answer(); got != "bestmove 9i5i" {
+		t.Errorf("game: got %q", got)
+	}
+
+	begin := time.Now()
+	s.send("go movetime 300")
+	if got := s.answer(); got != "bestmove 9i5i" {
+		t.Errorf("analysis: got %q", got)
+	}
+	if d := time.Since(begin); d < 300*time.Millisecond {
+		t.Errorf("analysis: answered after %v", d)
 	}
 }

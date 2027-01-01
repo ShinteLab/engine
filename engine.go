@@ -15,6 +15,7 @@ type Engine interface {
 type Info struct {
 	Depth    int
 	SelDepth int // 到達した最大の手数。0 なら info に出さない
+	MultiPV  int // 候補の順位(1 が最善)。0 なら info に出さない。候補が 1 つだけなら 0 でよい
 	ScoreCP  int
 	Nodes    int64 // 探索を始めてからの合計(USI 層が nps の計算に使う)
 	PV       []*Action

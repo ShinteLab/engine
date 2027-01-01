@@ -49,6 +49,7 @@ func (e *ThinkEngine) GetBestContext(ctx context.Context, b *shogi.Board, info f
 			info(shogi.Info{
 				Depth:    si.Depth,
 				SelDepth: si.SelDepth,
+				MultiPV:  si.MultiPV,
 				ScoreCP:  si.ScoreCP,
 				Nodes:    si.Nodes,
 				PV:       si.PV,

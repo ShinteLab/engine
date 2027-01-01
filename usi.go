@@ -529,7 +529,7 @@ func (usi *USI) mateCommand(args []string) error {
 
 // info 行を USI プロトコル形式にフォーマットする。
 // elapsed は探索を始めてからの経過時間。1ms に満たない間は nps を省く。
-// seldepth と hashfull は 0 なら省く。
+// seldepth・multipv・hashfull は 0 なら省く。
 // pv は行末まで手が並ぶ項目なので、必ず最後に置く。
 func formatInfo(info Info, elapsed time.Duration) string {
 
@@ -550,6 +550,9 @@ func formatInfo(info Info, elapsed time.Duration) string {
 	buf := fmt.Sprintf("info depth %d", info.Depth)
 	if info.SelDepth > 0 {
 		buf += fmt.Sprintf(" seldepth %d", info.SelDepth)
+	}
+	if info.MultiPV > 0 {
+		buf += fmt.Sprintf(" multipv %d", info.MultiPV)
 	}
 	buf += fmt.Sprintf(" score %s nodes %d time %d", score, info.Nodes, ms)
 	if ms > 0 {
