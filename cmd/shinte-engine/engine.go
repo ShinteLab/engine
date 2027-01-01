@@ -173,11 +173,13 @@ func (e *engine) GetBest(b *shogi.Board) (*shogi.Action, error) {
 }
 
 // GetBestContext は ctx の期限(持ち時間)か stop まで、DepthLimit の深さを上限に読む。
+// go depth / go nodes があれば、その上限でも止まる。
 // 詰みを証明できたときと、対局で合法手が 1 つしか無いときは、時間が余っていても指す。
 // ただし検討で複数の候補を出しているときは、1 番手が詰みでも、残りの候補を読み続ける。
 func (e *engine) GetBestContext(ctx context.Context, b *shogi.Board, info func(shogi.Info)) (*shogi.Action, error) {
 
 	set, table := e.begin()
+	limits := shogi.GoLimits(ctx)
 	onlyMove := len(b.Candidate()) == 1
 
 	opt := search.Options{
@@ -186,17 +188,24 @@ func (e *engine) GetBestContext(ctx context.Context, b *shogi.Board, info func(s
 		Workers:  set.threads,
 		Table:    table,
 		MultiPV:  set.multiPV,
+		Nodes:    limits.Nodes,
 
 		StopAtMate: shogi.InGame(ctx) || set.multiPV == 1 || onlyMove,
 	}
 	if shogi.InGame(ctx) && onlyMove {
 		//選びようが無い。評価値を出すために 1 手だけ読む
 		opt.Depth = 1
-	} else if set.depthLimit > 0 {
-		opt.Depth = set.depthLimit
-	} else if _, ok := ctx.Deadline(); !ok && !shogi.Infinite(ctx) {
-		//go だけ・持ち時間が全部 0 など、止まるきっかけが何も無い
-		opt.Movetime = e.thinkTime
+	} else {
+		for _, d := range []int{set.depthLimit, limits.Depth} {
+			if d > 0 {
+				opt.Depth = min(opt.Depth, d)
+			}
+		}
+		_, deadline := ctx.Deadline()
+		if !deadline && !shogi.Infinite(ctx) && set.depthLimit == 0 && limits == (shogi.Limits{}) {
+			//go だけ・持ち時間が全部 0 など、止まるきっかけが何も無い
+			opt.Movetime = e.thinkTime
+		}
 	}
 	if info != nil {
 		opt.Info = func(i search.Info) {

@@ -27,6 +27,9 @@ const quiesceMaxPly = 8
 // 延長手数カウンタ。
 func (s *searcher) quiesce(ctx context.Context, b *shogi.Board, alpha, beta, ply, qply int, nodes *int64) int {
 
+	if s.limit != nil && s.limit.reached(atomic.LoadInt64(nodes)) {
+		return 0
+	}
 	n := atomic.AddInt64(nodes, 1)
 	if n%cancelCheckInterval == 0 && ctx.Err() != nil {
 		return 0

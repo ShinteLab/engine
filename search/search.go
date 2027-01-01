@@ -56,6 +56,11 @@ type Options struct {
 	// MultiPV が 2 以上でも、2 番手以降の詰みは待たない。
 	StopAtMate bool
 
+	// 読むノード数の上限。0 は無制限。Parallel でなければ、ちょうどこの数で打ち切るので、
+	// 同じ局面・同じ置換表から読めば、実行のたびに同じ結果になる。
+	// Parallel なら全 worker の合計で見る(worker ごとにときどき数えるので、少し超える)。
+	Nodes int64
+
 	Movetime time.Duration // 0=無制限。指定時は BestContext 内で ctx に deadline を重ねる
 	Info     func(Info)    // 反復深化の各深さ完了時に、候補の数だけ呼ばれる(nilなら未使用)
 }
@@ -142,6 +147,9 @@ type searcher struct {
 
 	tt *Table
 
+	//ノード数の上限。無ければ nil
+	limit *nodeLimit
+
 	//今の候補の探索で到達した最大の ply。searchRoot の始めに戻す
 	selDepth int
 
@@ -159,6 +167,38 @@ type searcher struct {
 
 func newSearcher(tt *Table) *searcher {
 	return &searcher{tt: tt}
+}
+
+// nodeLimit は Options.Nodes の上限。達したら ctx をキャンセルするので、
+// その後の扱い(途中の値を捨てる・置換表に残さない)は時間切れや stop と同じになる。
+type nodeLimit struct {
+	max    int64
+	cancel context.CancelFunc
+
+	//並列のときだけ使う。合計を見る相手と、何ノードごとに見るか。
+	//毎回見ると、ほかの worker のカウンタを読む分だけ遅くなる
+	all   []*searcher
+	every int64
+}
+
+// newNodeLimit は探索ごとの上限を作る。all は並列なら全 worker、逐次なら nil。
+func newNodeLimit(max int64, cancel context.CancelFunc, all []*searcher) *nodeLimit {
+	l := &nodeLimit{max: max, cancel: cancel, all: all}
+	if len(all) > 0 {
+		//小さい上限で大きく超えないように、上限に合わせて細かく見る
+		l.every = min(cancelCheckInterval, max/int64(len(all)*16)+1)
+	}
+	return l
+}
+
+// reached は、n ノードを読み終えた searcher が次のノードに進んではいけないかを返す。
+// 数える前に見るので、逐次ではノード数が上限を超えない。キャンセルは同期的に効く。
+func (l *nodeLimit) reached(n int64) bool {
+	if n >= l.max || (l.all != nil && n%l.every == 0 && totalNodes(l.all) >= l.max) {
+		l.cancel()
+		return true
+	}
+	return false
 }
 
 // ply まで読んだことを記録する。
@@ -243,6 +283,7 @@ func Best(b *shogi.Board, opt Options) (Result, error) {
 // 1つも無い場合を除く)。
 //
 // opt.Movetime > 0 の場合、ctx に対して deadline を重ねる。
+// opt.Nodes > 0 の場合、そのノード数を読んだところで ctx のキャンセルと同じように打ち切る。
 // opt.TT が true の場合、置換表を使う(opt.Table があればそれを使い回す)。
 // opt.Parallel が true の場合、Lazy SMP(opt.Workers 個の worker が
 // 同一の共有置換表を使って同じルート局面を独立に反復深化探索する。
@@ -275,6 +316,12 @@ func BestContext(ctx context.Context, b *shogi.Board, opt Options) (Result, erro
 	}
 
 	s := newSearcher(opt.table())
+	if opt.Nodes > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		s.limit = newNodeLimit(opt.Nodes, cancel, nil)
+	}
 
 	return iterativeDeepen(ctx, b, actions, depth, s, opt)
 }
@@ -352,6 +399,12 @@ func bestLazySMP(ctx context.Context, b *shogi.Board, actions []*shogi.Action, d
 	searchers := make([]*searcher, workers)
 	for w := range searchers {
 		searchers[w] = newSearcher(tt)
+	}
+	if opt.Nodes > 0 {
+		limit := newNodeLimit(opt.Nodes, cancelWorkers, searchers)
+		for _, s := range searchers {
+			s.limit = limit
+		}
 	}
 
 	var wg sync.WaitGroup
@@ -531,6 +584,9 @@ func searchRoot(ctx context.Context, b *shogi.Board, actions []*shogi.Action, de
 // s.tt が nil の場合は置換表を使わない。
 func (s *searcher) negamax(ctx context.Context, b *shogi.Board, depth, ply int, alpha, beta int, nodes *int64) int {
 
+	if s.limit != nil && s.limit.reached(atomic.LoadInt64(nodes)) {
+		return 0
+	}
 	n := atomic.AddInt64(nodes, 1)
 	if n%cancelCheckInterval == 0 && ctx.Err() != nil {
 		//打ち切り: 値に意味は無いが、呼び出し元がctx.Err()を見て

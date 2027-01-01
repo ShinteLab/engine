@@ -3,6 +3,7 @@ package shogi_test
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ShinteLab/core/usi"
@@ -201,5 +202,78 @@ type gameEngine struct {
 
 func (e *gameEngine) GetBestContext(ctx context.Context, b *shogi.Board, info func(shogi.Info)) (*shogi.Action, error) {
 	e.got <- shogi.InGame(ctx)
+	return shogi.NewAction("7g7f"), nil
+}
+
+func TestParseGoLimits(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		want shogi.Limits
+	}{
+		{"", shogi.Limits{}},
+		{"depth 5", shogi.Limits{Depth: 5}},
+		{"nodes 20000", shogi.Limits{Nodes: 20000}},
+		{"btime 1000 wtime 1000 nodes 30 depth 4", shogi.Limits{Depth: 4, Nodes: 30}},
+		{"infinite depth 3", shogi.Limits{Depth: 3}},
+		{"nodes 9000000000", shogi.Limits{Nodes: 9000000000}},
+		{"depth 0 nodes -1", shogi.Limits{}},
+		{"depth x nodes", shogi.Limits{}},
+		{"nodes 99999999999999999999999", shogi.Limits{}},
+	} {
+		if got := shogi.ExportParseGoLimits(strings.Fields(tc.args)); got != tc.want {
+			t.Errorf("%q: %+v, want %+v", tc.args, got, tc.want)
+		}
+	}
+}
+
+// go depth / go nodes の上限がエンジンに届き、次の go に残らないこと。対局とはみなさないこと。
+func TestGoLimits(t *testing.T) {
+	if got := shogi.GoLimits(context.Background()); got != (shogi.Limits{}) {
+		t.Errorf("GoLimits(Background) = %+v", got)
+	}
+
+	en := &limitsEngine{got: make(chan limitsSeen, 1)}
+	h := startHarness(t, en)
+	h.send(t, "position startpos")
+	for _, tc := range []struct {
+		cmd  string
+		want limitsSeen
+	}{
+		{"go depth 5", limitsSeen{limits: shogi.Limits{Depth: 5}}},
+		{"go nodes 100", limitsSeen{limits: shogi.Limits{Nodes: 100}}},
+		{"go", limitsSeen{}},
+		{"go byoyomi 1000 nodes 100", limitsSeen{limits: shogi.Limits{Nodes: 100}, game: true, deadline: true}},
+		{"go movetime 1000 depth 2", limitsSeen{limits: shogi.Limits{Depth: 2}, deadline: true}},
+	} {
+		h.send(t, tc.cmd)
+		if got := <-en.got; got != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.cmd, got, tc.want)
+		}
+		h.expect(t, "bestmove 7g7f")
+	}
+
+	//infinite と一緒なら、上限は届くが、stop までは答えない
+	h.send(t, "go infinite depth 1")
+	if got, want := <-en.got, (limitsSeen{limits: shogi.Limits{Depth: 1}, infinite: true}); got != want {
+		t.Errorf("infinite: %+v, want %+v", got, want)
+	}
+	h.expectQuiet(t)
+	h.send(t, "stop")
+	h.expect(t, "bestmove 7g7f")
+}
+
+type limitsSeen struct {
+	limits                   shogi.Limits
+	game, infinite, deadline bool
+}
+
+type limitsEngine struct {
+	noMoveEngine
+	got chan limitsSeen
+}
+
+func (e *limitsEngine) GetBestContext(ctx context.Context, b *shogi.Board, info func(shogi.Info)) (*shogi.Action, error) {
+	_, deadline := ctx.Deadline()
+	e.got <- limitsSeen{shogi.GoLimits(ctx), shogi.InGame(ctx), shogi.Infinite(ctx), deadline}
 	return shogi.NewAction("7g7f"), nil
 }

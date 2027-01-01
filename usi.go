@@ -304,12 +304,31 @@ func Infinite(ctx context.Context) bool {
 type gameKey struct{}
 
 // InGame は ctx が、持ち時間の付いた対局用の go の探索のものかを返す。
-// go movetime・go infinite・時間指定の無い go は検討とみなすので false。
+// go movetime・go infinite・時間指定の無い go(go depth / go nodes だけのものも)は
+// 検討とみなすので false。
 // 対局なら考えるまでもない局面で早く指してよいが、検討では評価値と読み筋が要るので、
 // エンジンが見分けるために使う。
 func InGame(ctx context.Context) bool {
 	v, _ := ctx.Value(gameKey{}).(bool)
 	return v
+}
+
+// Limits は go depth / go nodes で決められた、読む量の上限。0 は上限なし。
+type Limits struct {
+	Depth int   //読む深さ
+	Nodes int64 //読むノード数
+}
+
+// limitsKey は go depth / go nodes の上限を ctx に載せる鍵。
+type limitsKey struct{}
+
+// GoLimits は ctx の探索に付いた、go depth / go nodes の上限を返す(無ければゼロ値)。
+//
+// 時間と違って USI 層では止められないので、守るのはエンジンの役目。見ないエンジンは
+// 上限が無いものとして動く。時間や stop も一緒に効くので、どれか早いほうで止まる。
+func GoLimits(ctx context.Context) Limits {
+	l, _ := ctx.Value(limitsKey{}).(Limits)
+	return l
 }
 
 // 現在探索中であればキャンセルする。探索中でなければ何もしない。
@@ -418,6 +437,7 @@ func (usi *USI) goCommand(args []string) error {
 
 	limit := parseGoTime(args, usi.nowBoard.Turn())
 	infinite := slices.Contains(args, "infinite")
+	limits := parseGoLimits(args)
 
 	//探索は DoMove/UndoMove で盤を直接動かすのでコピーを渡す。
 	//nowBoard は次の go でも手番の読み取りなどに使う。
@@ -425,6 +445,7 @@ func (usi *USI) goCommand(args []string) error {
 
 	usi.startSearch(limit, func(ctx context.Context) string {
 
+		ctx = context.WithValue(ctx, limitsKey{}, limits)
 		if !infinite {
 			return usi.searchBest(context.WithValue(ctx, gameKey{}, game), board)
 		}
@@ -585,6 +606,25 @@ func isGameGo(args []string) bool {
 		}
 	}
 	return clock
+}
+
+// go depth <n> / go nodes <n> をパースする。正の数でないものは指定が無いのと同じ。
+func parseGoLimits(args []string) Limits {
+
+	var l Limits
+	for i := 0; i < len(args)-1; i++ {
+		switch args[i] {
+		case "depth":
+			if v, err := strconv.Atoi(args[i+1]); err == nil && v > 0 {
+				l.Depth = v
+			}
+		case "nodes":
+			if v, err := strconv.ParseInt(args[i+1], 10, 64); err == nil && v > 0 {
+				l.Nodes = v
+			}
+		}
+	}
+	return l
 }
 
 // go の時間指定をパースし、この 1 手に使う時間を返す。

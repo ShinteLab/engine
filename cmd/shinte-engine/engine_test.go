@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"log/slog"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -456,5 +457,47 @@ func TestMultiPVMate(t *testing.T) {
 	}
 	if d := time.Since(begin); d < 300*time.Millisecond {
 		t.Errorf("analysis: answered after %v", d)
+	}
+}
+
+// go nodes / go depth の上限で指すこと。期限が無くても 10 秒の打ち切りは付かず、
+// 1 スレッドなら何度でも同じ読みになること。
+func TestGoLimits(t *testing.T) {
+	e := newEngine("")
+	e.thinkTime = time.Nanosecond //使われれば深さ 1 で終わる
+	s := start(t, e)
+	s.send("setoption name Threads value 1", "position startpos")
+
+	var first []usi.Info
+	for range 2 {
+		s.send("usinewgame", "go nodes 5000")
+		s.answer()
+		if in := s.lastInfo(); in.Nodes > 5000 || in.Depth < 3 {
+			t.Errorf("nodes: %+v", in)
+		}
+		for i := range s.infos {
+			s.infos[i].TimeMS, s.infos[i].NPS = 0, 0
+		}
+		if first == nil {
+			first = s.infos
+		} else if !reflect.DeepEqual(first, s.infos) {
+			t.Errorf("the second search differs:\n%+v\n%+v", first, s.infos)
+		}
+	}
+
+	for _, tc := range []struct {
+		limit, cmd string
+		want       int
+	}{
+		{"0", "go depth 3", 3},
+		{"2", "go depth 3", 2},
+		{"4", "go depth 3", 3},
+		{"0", "go byoyomi 60000 depth 2", 2},
+	} {
+		s.send("setoption name DepthLimit value "+tc.limit, tc.cmd)
+		s.answer()
+		if got := s.lastInfo().Depth; got != tc.want {
+			t.Errorf("DepthLimit %s, %s: depth=%d, want %d", tc.limit, tc.cmd, got, tc.want)
+		}
 	}
 }
