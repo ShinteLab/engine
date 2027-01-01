@@ -34,6 +34,7 @@ go install github.com/ShinteLab/engine/cmd/shinte-engine@latest
 | Threads | 並列に読む数 | CPU の数（最大 8） |
 | USI_Hash | 読んだ結果を覚えておくメモリの大きさ（MB） | 16 |
 | DepthLimit | 読む深さの上限。弱くしたいときは 3 などにします | 0（上限なし） |
+| MultiPV | 候補の手をいくつ出すか。増やすと、その分だけ浅く読みます | 1 |
 
 ### エンジンのサンプル
 

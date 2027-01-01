@@ -31,40 +31,40 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 
 ## 進める順番（2027-01-02 に見直し）
 
-1 の MultiPV は「無いと ikkyoku の中核が作れない」として最優先にしていたが、今は外部エンジンに
-MultiPV を頼めるので、**ikkyoku の中核はここで止まらない。** 最優先からは外した。
-
-4（exe として配る）のエンジン本体はできた。残りは配る手順。次に何から進めるかは決めていない。
+1 の MultiPV と、4（exe として配る）のエンジン本体はできた。残りは、ikkyoku の同梱エンジンで
+候補を複数出すこと（1 の最後）と、配る手順（4）。その次に何から進めるかは決めていない。
 
 ---
 
-## 1. MultiPV が無い
+## 1. MultiPV
 
-**`engine` だけで検討するには要る。** 「最善手ではない手を選んだらどうなるか」を辿るのが
-ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外部エンジンなら候補手が
-複数並ぶが、同梱エンジンでは 1 手しか出ない。
+「最善手ではない手を選んだらどうなるか」を辿るのが ikkyoku の構想の中心で、`bestmove` 1 個では
+足りない。`search` と `cmd/shinte-engine` は候補の手を複数出せるようになった。
 
-- [ ] `search.Options` に `MultiPV` を足す
-      `search.Options` に `MultiPV int` を足す（`Result` は単一手・除外手リストも無い）
-- [ ] ルートで上位 N 手を保持する
-      ルートで上位 N 手を保持する（今は `searchRoot` が最善 1 手だけを返す）
-- [ ] `info multipv` を出す
-      `info multipv <n>` を出す（下記 2 と一緒）
-- [ ] `MultiPV` を option として宣言する
-      `usi` 応答で `option name MultiPV type spin default 1 min 1 max 128` を宣言する。
-      宣言の仕組み（`OptionDeclarer`）はあるので、`cmd/shinte-engine` の `Options` に足す
+- [x] `search.Options` に `MultiPV` を足す
+      0 と 1 は最善手だけ（前と同じ結果）。合法手より多ければ合法手の数になる
+- [x] ルートで上位 N 手を保持する
+      `searchDepth` が、選んだ手を除いて全幅の窓で読み直すのを N 回繰り返す。N を増やした分だけ
+      同じ時間で読める深さは浅くなる。時間切れの深さでは、読み終えた候補だけを使い、足りない分を
+      前の深さの候補で埋める（なので候補ごとに `depth` が 1 つ違うことがある）
+- [x] `info multipv` を出す
+      深さごとに、順位の順に N 行。N が 1 のときは `multipv` を付けない
+- [x] `MultiPV` を option として宣言する
+      `cmd/shinte-engine` の `MultiPV`（1〜128、既定 1）
+- [ ] ikkyoku の同梱エンジンでも候補を複数出す
+      `ikkyoku/usi/local.go` の側の作業。`SetOption`（`OptionEngine`）で `MultiPV` を受け取って
+      `search.Options` に渡し、`Info` の `MultiPV` を写す必要がある
 
 ⚠️ **αβ は「上位 N 手を正しく順位付けする」ようにはできていない。** 2 番手以降は
-枝刈りで正確な値が付かないので、MultiPV では**ルートの各手を独立した窓で探索する**
-必要がある（一般的な実装では aspiration + 除外リスト）。単に上位 N 個を拾うだけでは
-順位も評価値も嘘になる。
+枝刈りで正確な値が付かない。1 回の探索から上位 N 個を拾う形に「高速化」しないこと
+（順位も評価値も嘘になる。`TestMultiPVMatchesIndependentSearch` が見張っている）。
 
 ## 2. `info` 行（`usi.go` の `formatInfo`）
 
 今出しているのは
-`info depth <d> [seldepth <n>] score <cp <v>|mate <n>> nodes <n> time <ms> [nps <n>] [hashfull <n>] [pv <手>…]`。
+`info depth <d> [seldepth <n>] [multipv <k>] score <cp <v>|mate <n>> nodes <n> time <ms> [nps <n>] [hashfull <n>] [pv <手>…]`。
 
-⚠️ `search.Info` を `shogi.Info` に詰め替えるエンジンは、`Mate`・`SelDepth`・`HashFull` も写すこと
+⚠️ `search.Info` を `shogi.Info` に詰め替えるエンジンは、`Mate`・`SelDepth`・`MultiPV`・`HashFull` も写すこと
 （写さなければ 0 のままで、その項目は出ない）。
 
 - [x] 詰みを `score mate` で出す
@@ -113,11 +113,12 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
 - [x] 考えるまでもない局面では早く指す
       詰み（負けも）を証明したら、時間が余っていても指す。証明とみなすのは、詰みの手数が読んだ
       深さ以内のとき。合法手が 1 つなら、持ち時間のある対局の `go` でだけ、1 手読んですぐ指す
-      （`go movetime`・`go infinite` は検討なので読み続ける）
+      （`go movetime`・`go infinite` は検討なので読み続ける）。検討で `MultiPV` が 2 以上のときは、
+      1 番手が詰みでも残りの候補を読み続ける
 - [x] 配る exe を通常のディレクトリに置く
       `cmd/shinte-engine` は `go build ./...` と `go test ./...` の対象
 - [x] `setoption` で深さなどを変えられるようにし、`usi` の応答で宣言する
-      `Threads`・`USI_Hash`（MB）・`DepthLimit`（0 は上限なし）。次の探索から効く。
+      `Threads`・`USI_Hash`（MB）・`DepthLimit`（0 は上限なし）・`MultiPV`。次の探索から効く。
       宣言は `OptionDeclarer` を実装したエンジンなら出る（サンプルは実装していない）
 - [x] ログの出力先を決める
       どれも利用者のキャッシュ用フォルダ（`os.UserCacheDir()`。Windows は `%LOCALAPPDATA%`）の
