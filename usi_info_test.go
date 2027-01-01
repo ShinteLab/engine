@@ -57,9 +57,13 @@ func TestParseGoTime(t *testing.T) {
 		{"movetime zero", []string{"movetime", "0", "byoyomi", "1000"}, shogi.TurnBlack, 800 * time.Millisecond},
 		{"movetime broken", []string{"movetime", "x", "byoyomi", "1000"}, shogi.TurnBlack, 800 * time.Millisecond},
 		{"black", []string{"btime", "40000", "wtime", "80000", "binc", "10", "winc", "20"},
-			shogi.TurnBlack, 1010 * time.Millisecond},
+			shogi.TurnBlack, 1008 * time.Millisecond},
 		{"white", []string{"btime", "40000", "wtime", "80000", "binc", "10", "winc", "20"},
-			shogi.TurnWhite, 2020 * time.Millisecond},
+			shogi.TurnWhite, 2016 * time.Millisecond},
+		{"increment only", []string{"btime", "0", "wtime", "0", "binc", "5000", "winc", "5000"},
+			shogi.TurnBlack, 4 * time.Second},
+		{"almost no time", []string{"btime", "30", "wtime", "60000"}, shogi.TurnBlack, time.Millisecond},
+		{"all zero", []string{"btime", "0", "wtime", "0", "byoyomi", "0"}, shogi.TurnBlack, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -555,7 +555,8 @@ func isGameGo(args []string) bool {
 // infinite があれば、他の時間指定があっても 0(無制限)を返す。
 // movetime があればその時間をそのまま使う(他の時間指定より優先する)。
 // 無ければ btime/wtime/byoyomi/binc/winc から簡易な時間配分で計算する:
-// 持ち時間/40 + byoyomiの80% + increment。
+// 持ち時間/40 + (byoyomi + increment)の80%。全部使うと、持ち時間が尽きたときに
+// 応答の遅れの分だけ時間切れになる。
 // パースできる時間指定が無ければ 0(無制限)を返す。
 func parseGoTime(args []string, turn TurnType) time.Duration {
 
@@ -598,14 +599,12 @@ func parseGoTime(args []string, turn TurnType) time.Duration {
 		inc = winc
 	}
 
-	if own <= 0 && byoyomi <= 0 {
+	if own <= 0 && byoyomi <= 0 && inc <= 0 {
 		return 0
 	}
 
-	ms := own/40 + (byoyomi*80)/100 + inc
-	if ms <= 0 {
-		return 0
-	}
+	//残りがわずかで 0 になっても、0 は無制限の意味なので返さない
+	ms := max(own/40+(byoyomi+inc)*80/100, 1)
 
 	return time.Duration(ms) * time.Millisecond
 }
