@@ -5,7 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"strings"
+	"path/filepath"
 	"sync/atomic"
 )
 
@@ -32,12 +32,25 @@ func logger() *slog.Logger {
 	return slog.Default()
 }
 
-// openLogFile は Start が使うログファイルを作る。name の "%d" はプロセス ID に置き換える。
-func openLogFile(name string, lv slog.Level) (*slog.Logger, io.Closer, error) {
-	if strings.Contains(name, "%d") {
-		name = fmt.Sprintf(name, os.Getpid())
+// defaultLogPath は Start の既定のログファイルのパスを返す。置くフォルダが無ければ作る。
+//
+// 作業ディレクトリには置かない。GUI から起動されると GUI のフォルダに散らかるため。
+// 古いログは消さないので溜まり続ける。
+func defaultLogPath() (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
 	}
-	fp, err := os.Create(name)
+	dir = filepath.Join(dir, "shinte-engine")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, fmt.Sprintf("shogi_%d.log", os.Getpid())), nil
+}
+
+// openLogFile は Start が使うログファイルを path に作る。
+func openLogFile(path string, lv slog.Level) (*slog.Logger, io.Closer, error) {
+	fp, err := os.Create(path)
 	if err != nil {
 		return nil, nil, err
 	}

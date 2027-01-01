@@ -25,6 +25,9 @@ var ExportBoardComputeHash = (*Board).computeHash
 var ExportFormatInfo = formatInfo
 var ExportParseGoTime = parseGoTime
 
+// ExportSwapLogger は SetLogger で渡された Logger を差し替え、前のもの(無ければ nil)を返す。
+var ExportSwapLogger = pkgLogger.Swap
+
 // CampBoard
 var ExportCampBoardCanBit = (*CampBoard).canBit
 var ExportCampBoardSet = (*CampBoard).set

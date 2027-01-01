@@ -1,8 +1,10 @@
 package shogi
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 )
 
 // Start / StartWithLevel / StartWithLogFile は、エンジンの**実行ファイルの main から呼ぶ入口**。
@@ -21,15 +23,30 @@ func Start(engine Engine) error {
 	return StartWithLevel(engine, slog.LevelDebug)
 }
 
+// StartWithLevel は lv 以上のログを、利用者のキャッシュ用フォルダ（os.UserCacheDir）の
+// shinte-engine/shogi_<プロセス ID>.log へ書く。
 func StartWithLevel(engine Engine, lv slog.Level) error {
-	return StartWithLogFile(engine, "shogi_%d.log", lv)
+	path, err := defaultLogPath()
+	if err != nil {
+		logger().Error("ログファイルの場所を決められません", "err", err)
+		return startStdio(engine)
+	}
+	return startWithLog(engine, path, lv)
 }
 
 // StartWithLogFile は name のファイルへ lv 以上のログを書く（"%d" はプロセス ID）。
 // ファイルを作れなくてもエンジンは動かす（ログは標準エラーへ出る）。
 func StartWithLogFile(engine Engine, name string, lv slog.Level) error {
-	if l, c, err := openLogFile(name, lv); err != nil {
-		logger().Error("ログファイルを作れません", "name", name, "err", err)
+	if strings.Contains(name, "%d") {
+		name = fmt.Sprintf(name, os.Getpid())
+	}
+	return startWithLog(engine, name, lv)
+}
+
+// startWithLog は動いている間だけ slog の既定の Logger を path のファイルへ向ける。
+func startWithLog(engine Engine, path string, lv slog.Level) error {
+	if l, c, err := openLogFile(path, lv); err != nil {
+		logger().Error("ログファイルを作れません", "name", path, "err", err)
 	} else {
 		prev := slog.Default()
 		slog.SetDefault(l)
@@ -38,6 +55,9 @@ func StartWithLogFile(engine Engine, name string, lv slog.Level) error {
 			c.Close()
 		}()
 	}
-	usi := NewUSI(os.Stdout, os.Stdin, engine)
-	return usi.Start()
+	return startStdio(engine)
+}
+
+func startStdio(engine Engine) error {
+	return NewUSI(os.Stdout, os.Stdin, engine).Start()
 }
