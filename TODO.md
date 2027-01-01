@@ -17,15 +17,15 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 
 今の ikkyoku は外部エンジンの exe を繋げる。`engine` は**同梱エンジン**として、
 エンジンのパスが空のときに同じプロセスの中から USI で使われている（`ikkyoku/usi/local.go`）。
-`engine` の exe を配れることが、この同梱エンジンを消す条件の 1 つ（下記 4）。
+`engine` の exe（`cmd/shinte-engine`。下記 4）を配れることが、この同梱エンジンを消す条件の 1 つ。
 消したあと Go の依存として残るのは、合法手の判定（`ikkyoku/legal`）だけ。
 
 これが意味すること:
 
 - **`engine` の外向きの顔は Go の API ではなく USI になる。** 使いにくさが出るのは
   `usi.go` の側で、`search` の API ではない
-- **最終的には `engine` が「エンジンの exe」を配る。** 今の `_cmd/think.go` +
-  `_samples.ThinkEngine` はサンプルであって製品ではない
+- **`engine` が「エンジンの exe」を配る。** それが `cmd/shinte-engine`。
+  `_cmd/think.go` + `_samples.ThinkEngine` はサンプルであって製品ではない
 - **棋力と USI の作りが、そのまま検討ツールとしての使い勝手になる。**
   ikkyoku の構想（「次善手を選んだらどう転ぶかを辿る」）は候補手が複数並ぶことが前提
 
@@ -34,8 +34,7 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 1 の MultiPV は「無いと ikkyoku の中核が作れない」として最優先にしていたが、今は外部エンジンに
 MultiPV を頼めるので、**ikkyoku の中核はここで止まらない。** 最優先からは外した。
 
-次に何から進めるかは決めていない。案は **4（exe として配る）**を先にすること
-（検討に使うのに要る `score mate`・`pv`・`movetime` は済み）。
+4（exe として配る）のエンジン本体はできた。残りは配る手順。次に何から進めるかは決めていない。
 
 ---
 
@@ -52,7 +51,8 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
 - [ ] `info multipv` を出す
       `info multipv <n>` を出す（下記 2 と一緒）
 - [ ] `MultiPV` を option として宣言する
-      `usi` 応答で `option name MultiPV type spin default 1 min 1 max 128` を宣言する
+      `usi` 応答で `option name MultiPV type spin default 1 min 1 max 128` を宣言する。
+      宣言の仕組み（`OptionDeclarer`）はあるので、`cmd/shinte-engine` の `Options` に足す
 
 ⚠️ **αβ は「上位 N 手を正しく順位付けする」ようにはできていない。** 2 番手以降は
 枝刈りで正確な値が付かないので、MultiPV では**ルートの各手を独立した窓で探索する**
@@ -106,23 +106,25 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
 
 ## 4. exe として配る
 
-- [ ] 製品として配るエンジン本体を決める
-      **製品としてのエンジン本体を決める。** `_samples.ThinkEngine` は
-      `thinkDepth = 4` 固定のサンプルで、時間制御もオプションも持たない
-- [ ] 配る exe を通常のディレクトリに置く
-      `_samples` / `_cmd` は `_` 始まりなので `go build ./...` の対象外。
-      **配る exe は通常のディレクトリに置く**（他プロジェクトから import される
-      可能性のある `_samples` を実体にしない）
-- [ ] `setoption` で深さなどを変えられるようにし、`usi` の応答で宣言する
-      `setoption` で深さ・スレッド数・置換表サイズを変えられるようにし、
-      `usi` 応答で `option` として宣言する。今は `setOption` が受け取るだけで、`usi` 応答は
-      `id name` / `id author` / `usiok` だけ（`option` の宣言が 1 つも無い）
+- [x] 製品として配るエンジン本体を決める
+      `cmd/shinte-engine`。持ち時間の期限（または `stop`）まで深く読む。止まるきっかけが何も無い
+      `go` は 10 秒で指す。詰みが見つかっても、時間が余っていれば読み続ける
+- [x] 配る exe を通常のディレクトリに置く
+      `cmd/shinte-engine` は `go build ./...` と `go test ./...` の対象
+- [x] `setoption` で深さなどを変えられるようにし、`usi` の応答で宣言する
+      `Threads`・`USI_Hash`（MB）・`DepthLimit`（0 は上限なし）。次の探索から効く。
+      宣言は `OptionDeclarer` を実装したエンジンなら出る（サンプルは実装していない）
 - [x] ログの出力先を決める
-      利用者のキャッシュ用フォルダ（`os.UserCacheDir()`。Windows は `%LOCALAPPDATA%`）の
-      `shinte-engine/shogi_<pid>.log`。場所を変えるときは `StartWithLogFile`。
-      起動のたびに 1 つ増えるので、新しい 10 個だけ残して古いものは消す
-- [ ] 名前・バージョン・作者を埋める
-      名前・バージョン・作者を埋める（`_samples` は "thinking Engine" / "0.0.0"）
+      どれも利用者のキャッシュ用フォルダ（`os.UserCacheDir()`。Windows は `%LOCALAPPDATA%`）の
+      `shinte-engine` に作る。
+      `cmd/shinte-engine` は `shinte-engine_<日付>.log`。同時に起動した分も同じファイルに書くので、
+      行ごとに pid を付ける。14 日分を残す。
+      `shogi.Start` を使うサンプルや自作エンジンは `shogi_<pid>.log`。場所を変えるときは
+      `StartWithLogFile`。起動のたびに 1 つ増えるので、新しい 10 個だけ残す
+- [x] 名前・バージョン・作者を埋める
+      「shinte-engine <版>」・ShinteLab。版は書かずに git のタグから入る
+- [ ] 配る手順を決める
+      今は自分で `go build` / `go install` するだけ。zip とリリースの作り方は決めていない
 
 ## 5. USI の細かい穴
 
@@ -132,8 +134,9 @@ ikkyoku の構想の中心で、`bestmove` 1 個では足りない。今は外�
       宣言できても読み筋と評価値を出す。
       ⚠️ ikkyoku は対局でも `go infinite` で呼ぶので、同梱エンジンは宣言しない
 - [x] `gameover`・`usinewgame` で後始末をする
-      どちらも受け取って何もしない。`search` は置換表を探索ごとに作るので、今は片付ける
-      ものが無い。探索をまたいで置換表を使い回すようにしたら、破棄する入口はここ
+      `usinewgame` は `NewGameEngine` を実装したエンジンに届く。`cmd/shinte-engine` は置換表を
+      手をまたいで使い回すので、ここで頼まれて次の探索の前に消す。`gameover` は片付けるものが
+      無いので、受け取って何もしない
 - [x] 何も探索していないときの `stop` を確かめる
       何も返さず、後のコマンドにも影響しない。`go` 直後の `stop` には `bestmove` を返す
 - [x] 知らないコマンドでエンジンを終わらせない

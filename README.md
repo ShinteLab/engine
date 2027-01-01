@@ -15,13 +15,33 @@
 
 ## 使いはじめる
 
-サンプルをビルドして、将棋ソフトにエンジンとして登録します。
+付属のエンジン `shinte-engine` をビルドして、将棋ソフトにエンジンとして登録します。
+
+```bash
+go build -o _dist/shinte-engine.exe ./cmd/shinte-engine
+```
+
+ソースを取得せずに入れることもできます（v0.4.0 から）。
+
+```bash
+go install github.com/ShinteLab/engine/cmd/shinte-engine@latest
+```
+
+将棋ソフトには「shinte-engine 0.4.0」のように、バージョン付きの名前で出ます。次の設定を変えられます。
+
+| 設定 | 内容 | 既定 |
+|---|---|---|
+| Threads | 並列に読む数 | CPU の数（最大 8） |
+| USI_Hash | 読んだ結果を覚えておくメモリの大きさ（MB） | 16 |
+| DepthLimit | 読む深さの上限。弱くしたいときは 3 などにします | 0（上限なし） |
+
+### エンジンのサンプル
+
+自分のエンジンを作るときの見本です。
 
 ```bash
 go build -o _dist/think.exe _cmd/think.go
 ```
-
-### エンジンのサンプル
 
 - _samples/giveup.go すぐ投了するエンジン
 - _samples/move.go 可能な手をランダムで動作するエンジン
