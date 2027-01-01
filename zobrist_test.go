@@ -58,8 +58,8 @@ func TestHashDifferentPositionsMismatch(t *testing.T) {
 
 // ランダムに合法手を進めながら、Copy() したハッシュと元の Board を
 // 同じ手順で進めたハッシュが一致し続けることを確認する。
-// (差分更新ではなく毎回全再計算なので、Copy 直後・Action 後どちらでも
-// 常に正しいハッシュが得られるはずというテスト)
+// (Copy が hash を引き継ぎ、Action の差分更新がどちらの Board でも
+// 同じ結果になることのテスト)
 func TestHashCopyMatchesReplay(t *testing.T) {
 	b, err := shogi.NewBoard(shogi.StartPos)
 	if err != nil {
@@ -156,5 +156,82 @@ func TestDoMoveUndoMoveHashMatchesRecompute(t *testing.T) {
 			}
 			_ = u2
 		}
+	}
+}
+
+// Action は DoMove と同じ差分更新で hash を進める。ランダムプレイアウトで、
+// 毎手 computeHash() の全再計算と一致し、DoMove した Board とも
+// 盤面・hash・手番・千日手の判定が揃うことを検証する。
+func TestActionHashMatchesRecompute(t *testing.T) {
+
+	r := rand.New(rand.NewSource(20270102))
+
+	const numGames = 10
+	const maxPlies = 200
+
+	captures, drops, promotes := 0, 0, 0
+	for g := 0; g < numGames; g++ {
+
+		b, err := shogi.NewBoard(shogi.StartPos)
+		if err != nil {
+			t.Fatalf("NewBoard() error: %v", err)
+		}
+
+		for p := 0; p < maxPlies; p++ {
+
+			actions := b.Candidate()
+			if len(actions) == 0 {
+				break
+			}
+			a := actions[r.Intn(len(actions))]
+			if a.Enemy() != nil {
+				captures++
+			}
+			if a.Hit() {
+				drops++
+			}
+			if a.Promotes() {
+				promotes++
+			}
+
+			done := b.Copy()
+			if _, ok := done.DoMove(a); !ok {
+				t.Fatalf("game %d ply %d: DoMove(%s) failed", g, p, a.String())
+			}
+			if !b.Action(a) {
+				t.Fatalf("game %d ply %d: Action(%s) failed", g, p, a.String())
+			}
+
+			if want := shogi.ExportBoardComputeHash(b); b.Hash() != want {
+				t.Fatalf("game %d ply %d: after Action(%s) hash=%d, want %d (recomputed)",
+					g, p, a.String(), b.Hash(), want)
+			}
+			if fmt.Sprintf("%#v", b) != fmt.Sprintf("%#v", done) || b.Hash() != done.Hash() ||
+				b.Turn() != done.Turn() || b.Repetition() != done.Repetition() {
+				t.Fatalf("game %d ply %d: Action(%s) and DoMove differ", g, p, a.String())
+			}
+		}
+	}
+
+	if captures == 0 || drops == 0 || promotes == 0 {
+		t.Errorf("playouts do not cover every kind of move: captures=%d drops=%d promotes=%d",
+			captures, drops, promotes)
+	}
+}
+
+// Action が失敗したときは false を返し、hash・手番を進めないこと。
+func TestActionFailureKeepsHash(t *testing.T) {
+	b, err := shogi.NewBoard(shogi.StartPos)
+	if err != nil {
+		t.Fatalf("NewBoard() error: %v", err)
+	}
+	hash, turn := b.Hash(), b.Turn()
+
+	//駒の無いマスからの移動
+	if b.Action(shogi.NewAction("5e5d")) {
+		t.Fatal("expected Action() to fail")
+	}
+	if b.Hash() != hash || b.Turn() != turn {
+		t.Errorf("hash or turn changed by a failed Action()")
 	}
 }

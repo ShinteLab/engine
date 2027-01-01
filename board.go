@@ -300,46 +300,23 @@ func (b *Board) PieceSquares(t TurnType, fn func(pt PieceType, sq int)) {
 	}
 }
 
-// 盤面への適用のみを行う共通部。手番・手数の更新のみで、
-// hash再計算・履歴追記は行わない。
-func (b *Board) actionCore(a *Action) bool {
+// 動作させる。戻さない DoMove で、hash の差分更新と履歴の追記も同じ。
+func (b *Board) Action(a *Action) bool {
+	_, ok := b.DoMove(a)
+	return ok
+}
 
-	rtn := b.camps[b.turn.Index()].action(a)
-	if !rtn {
+// 軽量版 Action: 盤面・手番・手数だけを更新し、hash更新・履歴追記をスキップする。
+// legalCandidate() 内の合法性フィルタ(IsCheck 判定用の使い捨てコピー)専用。
+func (b *Board) actionLite(a *Action) bool {
+
+	if !b.camps[b.turn.Index()].action(a) {
 		return false
 	}
 	b.turn = b.turn.Next()
 	b.num++
 
 	return true
-}
-
-// 動作させる
-func (b *Board) Action(a *Action) bool {
-
-	if !b.actionCore(a) {
-		return false
-	}
-
-	//盤面変更後のハッシュを再計算する。
-	//差分更新ではなく全再計算だが、typBoards の forEach で盤上駒数十個分の
-	//XOR で済むため Action あたり数百ns程度に収まり、探索の Copy+Candidate
-	//コスト(µs級)に比べ十分小さい。真の差分更新は将来最適化とする。
-	b.hash = b.computeHash()
-
-	//局面履歴に追記する。checkHistory は「今の手番側(次に指す側)が
-	//直前の手によって王手を掛けられているか」、つまり直前の手を指した側が
-	//王手を掛けたかどうかを表す。
-	b.history = append(b.history, b.hash)
-	b.checkHistory = append(b.checkHistory, b.IsCheck(b.turn))
-
-	return true
-}
-
-// 軽量版 Action: hash再計算・履歴追記をスキップする。
-// legalCandidate() 内の合法性フィルタ(IsCheck 判定用の使い捨てコピー)専用。
-func (b *Board) actionLite(a *Action) bool {
-	return b.actionCore(a)
 }
 
 // DoMove/UndoMove の復元に必要な情報。
@@ -358,10 +335,9 @@ type Undo struct {
 
 // 手を適用し、UndoMove で完全に元へ戻すための Undo を返す(単一 Board を
 // 掘り下げる探索向け)。Zobrist ハッシュは全再計算ではなく差分更新する。
-// 失敗時は (Undo{}, false) を返し、盤面は変更しない
-// (actionInfo が false を返した時点でCampBoard側は既に一部変更している
-//  可能性があるが、これは既存 Action()/actionCore と同じ制約であり
-//  Stage I で新たに導入した挙動ではない)。
+// 失敗時は (Undo{}, false) を返し、手番・hash・履歴は変更しない。
+// ただし CampBoard 側は既に一部変更している可能性があるので、失敗した Board は
+// 使い続けないこと(Action()/actionLite も同じ)。
 func (b *Board) DoMove(a *Action) (Undo, bool) {
 
 	var u Undo
@@ -425,6 +401,9 @@ func (b *Board) DoMove(a *Action) (Undo, bool) {
 
 	b.hash = h
 
+	//局面履歴に追記する。checkHistory は「今の手番側(次に指す側)が
+	//直前の手によって王手を掛けられているか」、つまり直前の手を指した側が
+	//王手を掛けたかどうかを表す。
 	b.history = append(b.history, b.hash)
 	b.checkHistory = append(b.checkHistory, b.IsCheck(b.turn))
 
