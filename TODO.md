@@ -31,8 +31,8 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
 
 ## 進める順番（2027-01-02 に見直し）
 
-1 の MultiPV と、4（exe として配る）のエンジン本体はできた。残りは、ikkyoku の同梱エンジンで
-候補を複数出すこと（1 の最後）と、配る手順（4）。その次に何から進めるかは決めていない。
+1 の MultiPV と、4（exe として配る）のエンジン本体はできた。4 の残りは配る手順。
+その次に何から進めるかは決めていない。
 
 ---
 
@@ -51,9 +51,9 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
       深さごとに、順位の順に N 行。N が 1 のときは `multipv` を付けない
 - [x] `MultiPV` を option として宣言する
       `cmd/shinte-engine` の `MultiPV`（1〜128、既定 1）
-- [ ] ikkyoku の同梱エンジンでも候補を複数出す
-      `ikkyoku/usi/local.go` の側の作業。`SetOption`（`OptionEngine`）で `MultiPV` を受け取って
-      `search.Options` に渡し、`Info` の `MultiPV` を写す必要がある
+- [x] ikkyoku の同梱エンジンでも候補を複数出す
+      `ikkyoku/usi/local.go` が `SetOption`（`OptionEngine`）で `MultiPV` を受け取り、
+      `search.Options` に渡して、`Info` の `MultiPV` を写す
 
 ⚠️ **αβ は「上位 N 手を正しく順位付けする」ようにはできていない。** 2 番手以降は
 枝刈りで正確な値が付かない。1 回の探索から上位 N 個を拾う形に「高速化」しないこと
