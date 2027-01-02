@@ -3,6 +3,7 @@
 package search
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math"
@@ -175,6 +176,9 @@ type searcher struct {
 	//手番Index × 移動元sq × 移動先sq のhistoryスコア。打ちは対象外
 	//(シンプルさ優先。打ちのhistoryは今回のスコープ外)。
 	history [2][81][81]int
+
+	//並べ替えの作業領域。並べ終えてから次の深さへ進むので、1 つを使い回せる
+	orderBuf []scoredAction
 }
 
 func newSearcher(tt *Table) *searcher {
@@ -275,9 +279,8 @@ func findAction(actions []*shogi.Action, a *shogi.Action) *shogi.Action {
 	if a == nil {
 		return nil
 	}
-	str := a.String()
 	for _, c := range actions {
-		if c.String() == str {
+		if c.Equal(a) {
 			return c
 		}
 	}
@@ -780,7 +783,7 @@ func (s *searcher) recordKiller(ply int, a *shogi.Action) {
 	if ply < 0 || ply >= maxKillerPly {
 		return
 	}
-	if s.killer[ply][0] != nil && s.killer[ply][0].String() == a.String() {
+	if s.killer[ply][0] != nil && s.killer[ply][0].Equal(a) {
 		return
 	}
 	s.killer[ply][1] = s.killer[ply][0]
@@ -804,18 +807,36 @@ func squareIndex(x, y int) int {
 // 手番側から見た「自分の駒価値の合計 - 相手の駒価値の合計」+ PST。
 // (eval() 本体は search/eval.go)
 
+// scoredAction は並べ替えに使う、点数を付けた手。
+type scoredAction struct {
+	action *shogi.Action
+	score  int
+}
+
+// sortByScore は点数の高い順に actions を並べ替える。同点なら元の順のまま。
+// 点数は手ごとに 1 回だけ計算する(比べるたびに計算すると、読む時間の 4 割ほどを使う)。
+// buf は使い回す作業領域で、広げたものを返す。
+func sortByScore(actions []*shogi.Action, buf []scoredAction, score func(*shogi.Action) int) []scoredAction {
+	buf = buf[:0]
+	for _, a := range actions {
+		buf = append(buf, scoredAction{a, score(a)})
+	}
+	slices.SortStableFunc(buf, func(x, y scoredAction) int { return cmp.Compare(y.score, x.score) })
+	for i := range buf {
+		actions[i] = buf[i].action
+	}
+	return buf
+}
+
 // 手の並べ替え(ルート用・置換表無し): 捕獲手(取る駒の価値降順)を先頭に。
-// sort.SliceStable を使い、それ以外の順序は維持する。
 func orderMoves(actions []*shogi.Action, ttBest *shogi.Action) {
-	sort.SliceStable(actions, func(i, j int) bool {
-		return moveOrderValue(actions[i], ttBest) > moveOrderValue(actions[j], ttBest)
-	})
+	sortByScore(actions, nil, func(a *shogi.Action) int { return moveOrderValue(a, ttBest) })
 }
 
 const ttBestOrderValue = 1 << 30
 
 func moveOrderValue(a, ttBest *shogi.Action) int {
-	if ttBest != nil && a.String() == ttBest.String() {
+	if ttBest != nil && a.Equal(ttBest) {
 		return ttBestOrderValue
 	}
 	return captureValue(a)
@@ -830,11 +851,10 @@ func captureValue(a *shogi.Action) int {
 }
 
 // negamax内の手の並べ替え: ttBest > 捕獲(価値降順) > killer1/killer2 >
-// history降順 > その他。sort.SliceStable でそれ以外の順序は維持する。
+// history降順 > その他。同点なら元の順序を維持する。
 func (s *searcher) orderMovesWithHeuristics(actions []*shogi.Action, ttBest *shogi.Action, ply, moverIdx int) {
-	sort.SliceStable(actions, func(i, j int) bool {
-		return s.heuristicOrderValue(actions[i], ttBest, ply, moverIdx) >
-			s.heuristicOrderValue(actions[j], ttBest, ply, moverIdx)
+	s.orderBuf = sortByScore(actions, s.orderBuf, func(a *shogi.Action) int {
+		return s.heuristicOrderValue(a, ttBest, ply, moverIdx)
 	})
 }
 
@@ -846,7 +866,7 @@ const (
 
 func (s *searcher) heuristicOrderValue(a, ttBest *shogi.Action, ply, moverIdx int) int {
 
-	if ttBest != nil && a.String() == ttBest.String() {
+	if ttBest != nil && a.Equal(ttBest) {
 		return ttBestOrderValue
 	}
 
@@ -855,10 +875,10 @@ func (s *searcher) heuristicOrderValue(a, ttBest *shogi.Action, ply, moverIdx in
 	}
 
 	if ply >= 0 && ply < maxKillerPly {
-		if k := s.killer[ply][0]; k != nil && a.String() == k.String() {
+		if k := s.killer[ply][0]; k != nil && a.Equal(k) {
 			return killer1Value
 		}
-		if k := s.killer[ply][1]; k != nil && a.String() == k.String() {
+		if k := s.killer[ply][1]; k != nil && a.Equal(k) {
 			return killer2Value
 		}
 	}
