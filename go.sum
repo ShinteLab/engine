@@ -1,5 +1,5 @@
-github.com/ShinteLab/core v0.2.0 h1:4euNvry5TDnZ7F+cx73jxWuV9XKio8JyDEHbIVhzWV0=
-github.com/ShinteLab/core v0.2.0/go.mod h1:QPvoFUYaiYPCSBLzdctbW3b7+yeGB+oDsrm6dQrIdkU=
+github.com/ShinteLab/core v0.5.1 h1:1vCiHFPQEq8GbCjGe9tsV/mYwpjM61O9pstNlj7bfnY=
+github.com/ShinteLab/core v0.5.1/go.mod h1:QPvoFUYaiYPCSBLzdctbW3b7+yeGB+oDsrm6dQrIdkU=
 github.com/wenteasy/log v0.4.1 h1:HQonImGdEbOPPb31gahv/QtB5cauptYldZUjVGdFG+A=
 github.com/wenteasy/log v0.4.1/go.mod h1:RLWYNT1JF1QFeep67J1y6aJptZQLtph647dysVu9EKA=
 golang.org/x/xerrors v0.0.0-20231012003039-104605ab7028 h1:+cNy6SZtPcJQH3LJVLOSmiC7MMxXNOb3PU/VUEz+EhU=
