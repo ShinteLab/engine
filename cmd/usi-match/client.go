@@ -51,12 +51,16 @@ type process struct {
 
 	name    string //id name
 	options []usi.Option
+
+	//動かなくなったときの記録用。対局を進める goroutine だけが触る
+	lastSent, lastRead string
+	stderr             *os.File
 }
 
-// startProcess は path を起動する。cacheDir はエンジンがログなどを書く場所。
-func startProcess(path, cacheDir string) (*process, error) {
+// startProcess は pl を起動する。cacheDir はエンジンがログなどを書く場所。標準エラーもそこに書く。
+func startProcess(pl *player, cacheDir string, moveTimeout time.Duration) (*process, error) {
 
-	abs, err := filepath.Abs(path)
+	abs, err := filepath.Abs(pl.path)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +68,8 @@ func startProcess(path, cacheDir string) (*process, error) {
 	//評価関数などを自分の隣から読むエンジンがある
 	cmd.Dir = filepath.Dir(abs)
 	//何百回も起動するので、利用者のフォルダにログを溜めさせない
-	cmd.Env = append(os.Environ(), "LOCALAPPDATA="+cacheDir, "XDG_CACHE_HOME="+cacheDir)
+	cmd.Env = append(os.Environ(), "LOCALAPPDATA="+cacheDir, "XDG_CACHE_HOME="+cacheDir,
+		stallEnv+"="+stallAfter(moveTimeout).String())
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -74,12 +79,18 @@ func startProcess(path, cacheDir string) (*process, error) {
 	if err != nil {
 		return nil, err
 	}
+	stderr, err := os.Create(filepath.Join(cacheDir, stderrName(pl.label)))
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
+		stderr.Close()
 		return nil, err
 	}
 
 	p := &process{
-		cmd: cmd, stdin: stdin,
+		cmd: cmd, stdin: stdin, stderr: stderr,
 		lines: make(chan reply, 64), closing: make(chan struct{}), exited: make(chan struct{}),
 	}
 	go func() {
@@ -99,13 +110,15 @@ func startProcess(path, cacheDir string) (*process, error) {
 		close(p.lines)
 		//Wait は出力を読み終えてから呼ぶ決まり
 		cmd.Wait()
+		stderr.Close()
 		close(p.exited)
 	}()
 	return p, nil
 }
 
 func (p *process) send(format string, args ...any) error {
-	if _, err := fmt.Fprintf(p.stdin, format+"\n", args...); err != nil {
+	p.lastSent = fmt.Sprintf(format, args...)
+	if _, err := io.WriteString(p.stdin, p.lastSent+"\n"); err != nil {
 		return errExited
 	}
 	return nil
@@ -126,6 +139,7 @@ func (p *process) await(ctx context.Context, timeout time.Duration, done func(li
 					return reply{}, errExited
 				}
 			}
+			p.lastRead = l.text
 			if done(l.text) {
 				return l, nil
 			}
@@ -224,7 +238,7 @@ func (p *process) close() {
 	close(p.closing)
 	go func() {
 		//固まったエンジンでは書き込みも止まりうるので、待たない
-		p.send("quit")
+		io.WriteString(p.stdin, "quit\n")
 		p.stdin.Close()
 	}()
 	select {
@@ -246,7 +260,7 @@ type player struct {
 
 // open はエンジンを起動し、指せる状態にする。
 func (pl *player) open(ctx context.Context, cacheDir string, timeout time.Duration) (*process, error) {
-	p, err := startProcess(pl.path, cacheDir)
+	p, err := startProcess(pl, cacheDir, timeout)
 	if err != nil {
 		return nil, err
 	}

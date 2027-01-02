@@ -40,7 +40,8 @@ func (g gameResult) points() float64 {
 type pairResult struct {
 	index int //0 から
 	games []gameResult
-	err   error //対局以前の問題(一時フォルダを作れないなど)
+	err   error  //対局以前の問題(一時フォルダを作れないなど)
+	kept  string //エンジンが動かなくなったときに、消さずに残した一時フォルダ
 }
 
 func (p pairResult) broken() bool {
@@ -146,6 +147,9 @@ func (m *match) add(r pairResult) {
 			fmt.Fprintf(m.log, "組 %d の %d 局目: %s の%s(%d 手目)\n", r.index+1, i+1, loser, detail, len(g.moves)+1)
 		}
 	}
+	if r.kept != "" {
+		fmt.Fprintf(m.log, "組 %d の記録を残しました: %s\n", r.index+1, r.kept)
+	}
 	m.waiting[r.index] = r
 	for {
 		r, ok := m.waiting[m.next]
@@ -191,15 +195,22 @@ func (m *match) write(r pairResult) {
 // playPair は同じ序盤から、先後を入れ替えて 2 局指させる。
 //
 // エンジンは組ごとに起動し直す。どちらかが動かなくなったら、その対局を負けにして組を終える。
-func playPair(ctx context.Context, cfg config, index int) pairResult {
+func playPair(ctx context.Context, cfg config, index int) (r pairResult) {
 
-	r := pairResult{index: index}
+	r.index = index
 	dir, remove, err := tempDir()
 	if err != nil {
 		r.err = err
 		return r
 	}
-	defer remove()
+	//エンジンを終わらせた後(最後)に動く
+	defer func() {
+		if r.broken() {
+			r.kept = dir
+			return
+		}
+		remove()
+	}()
 
 	opening := makeOpening(cfg.seed, index, cfg.openingPlies)
 	if len(opening) != cfg.openingPlies {
@@ -222,7 +233,9 @@ func playPair(ctx context.Context, cfg config, index int) pairResult {
 			if errors.Is(err, errNoResponse) {
 				reason = reasonNoResponse
 			}
-			r.games = append(r.games, gameResult{outcome{winner: 1 - i, reason: reason, detail: err.Error(), moves: opening}, true})
+			o := outcome{winner: 1 - i, reason: reason, detail: err.Error(), moves: opening}
+			r.games = append(r.games, gameResult{o, true})
+			r.err = saveState(dir, cfg, engines, o)
 			return r
 		}
 		defer p.close()
@@ -243,6 +256,7 @@ func playPair(ctx context.Context, cfg config, index int) pairResult {
 		}
 		r.games = append(r.games, gameResult{o, aIsBlack})
 		if o.broken() {
+			r.err = saveState(dir, cfg, engines, o)
 			return r
 		}
 	}

@@ -87,6 +87,7 @@ func fakeEngine() {
 				fmt.Println("bestmove win")
 			case "silent", "hang":
 			case "crash":
+				fmt.Fprintln(os.Stderr, "fake crash")
 				os.Exit(3)
 			case "expect":
 				//Book File に書かれたとおりの go が来なければ反則手を返す
@@ -131,6 +132,38 @@ func fakeConfig(a, b string) config {
 		a: fakePlayer("A", a), b: fakePlayer("B", b),
 		goArgs: "nodes 1", pairs: 1, concurrency: 1, seed: 1, maxPlies: 6, moveTimeout: 5 * time.Second,
 	}
+}
+
+// 残した記録のフォルダを途中経過から読み、中身を確かめてから消す。フォルダの数を返す。
+func takeRecords(t *testing.T, log string) int {
+	t.Helper()
+	n := 0
+	for l := range strings.Lines(log) {
+		_, dir, ok := strings.Cut(strings.TrimSpace(l), "記録を残しました: ")
+		if !ok {
+			continue
+		}
+		n++
+		state, err := os.ReadFile(filepath.Join(dir, "usi-match.txt"))
+		if err != nil {
+			t.Errorf("no state: %v", err)
+		}
+		for _, want := range []string{"position startpos", "goroutine "} {
+			if !strings.Contains(string(state), want) {
+				t.Errorf("no %q in usi-match.txt:\n%.400s", want, state)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, stderrName("A"))); err != nil {
+			t.Error(err)
+		}
+		if !strings.HasPrefix(filepath.Base(dir), "usi-match-") {
+			t.Fatalf("unexpected folder: %s", dir)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err) //エンジンが残っていると消せない
+		}
+	}
+	return n
 }
 
 // 1 組を指させて、結果・棋譜・途中経過を返す。
@@ -183,6 +216,14 @@ func TestOutcomes(t *testing.T) {
 			noted := tc.reason != reasonResign && tc.reason != reasonMaxPlies
 			if strings.Contains(log, tc.reason) != noted {
 				t.Errorf("log: %q", log)
+			}
+			//動かなくなった組だけ、記録を残す
+			want := 0
+			if tc.reason == reasonNoResponse || tc.reason == reasonExited {
+				want = 1
+			}
+			if got := takeRecords(t, log); got != want {
+				t.Errorf("%d records are kept, want %d\n%s", got, want, log)
 			}
 		})
 	}
@@ -263,9 +304,33 @@ func TestStopsWhenEnginesKeepBreaking(t *testing.T) {
 	t.Parallel()
 	cfg := fakeConfig("normal", "crash")
 	cfg.pairs = 20
-	m, _, _, err := playFake(t, cfg)
+	m, _, log, err := playFake(t, cfg)
+	if n := takeRecords(t, log); n != m.total.win {
+		t.Errorf("%d records for %d broken pairs", n, m.total.win)
+	}
 	if err != errTooManyBroken || m.total.win < maxBrokenPairs || m.total.win > maxBrokenPairs+cfg.concurrency {
 		t.Errorf("err=%v %+v", err, m.total)
+	}
+}
+
+// 落ちたエンジンの標準エラーと、止まったときに書き出させる時間が渡ること。
+func TestBrokenPairKeepsEvidence(t *testing.T) {
+	t.Parallel()
+	r := playPair(t.Context(), fakeConfig("normal", "crash"), 0)
+	if r.kept == "" || r.err != nil {
+		t.Fatalf("%+v", r)
+	}
+	defer os.RemoveAll(r.kept)
+	if b, err := os.ReadFile(filepath.Join(r.kept, "usi-match.txt")); err != nil || !strings.Contains(string(b), `最後に送った行 "go nodes 1"`) {
+		t.Errorf("state: %.300s %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(r.kept, stderrName("B"))); err != nil || !strings.Contains(string(b), "fake crash") {
+		t.Errorf("stderr: %q %v", b, err)
+	}
+	for timeout, want := range map[time.Duration]time.Duration{time.Minute: 30 * time.Second, time.Second: time.Second} {
+		if got := stallAfter(timeout); got != want {
+			t.Errorf("stallAfter(%v) = %v, want %v", timeout, got, want)
+		}
 	}
 }
 
