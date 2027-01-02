@@ -169,74 +169,81 @@ func TestMultiPVLines(t *testing.T) {
 	}
 }
 
-// 候補が 1 つのときは、MultiPV を足す前とまったく同じ結果になること。
-// 値は MultiPV を足す前のコードで採ったもの。枝刈りを足すとノード数は変わるので、Exact で比べる
-// (Exact が枝刈りを全部切れていることも、これで分かる)。
+// 枝刈りなしの読みでは、深さごとの指し手・評価値・詰みの手数が、MultiPV を足す前のコードで採った値と
+// 同じこと。手の並べ方や枝刈りを変えても、ここは変わらない(変わったら、読みの正しさが崩れている)。
+// 候補の数の指定は、0 と 1 で何もかも同じこと。
 func TestSingleLineIsUnchanged(t *testing.T) {
 	for _, tc := range []struct {
-		pos    string
-		tt     bool
-		result string //手 評価値 ノード数
-		infos  []string
+		pos   string
+		tt    bool
+		infos []string //深さ 評価値 詰みの手数 手
 	}{
-		{shogi.StartPos, false, "2h5h 5 2095", []string{
-			"1 1 9 0 60 0 [2h5h]",
-			"2 4 0 0 258 0 [2h5h]",
-			"3 5 5 0 2353 0 [2h5h]",
+		{shogi.StartPos, false, []string{
+			"1 9 0 2h5h",
+			"2 0 0 2h5h",
+			"3 5 0 2h5h",
 		}},
-		{shogi.StartPos, true, "2h5h 0 4275", []string{
-			"1 1 9 0 60 0 [2h5h]",
-			"2 4 0 0 258 0 [2h5h 8b5b]",
-			"3 5 5 0 3102 0 [2h5h 8b5b 9g9f]",
-			"4 7 0 0 7377 0 [2h5h 8b5b 9g9f 9c9d]",
+		{shogi.StartPos, true, []string{
+			"1 9 0 2h5h",
+			"2 0 0 2h5h",
+			"3 5 0 2h5h",
+			"4 0 0 2h5h",
 		}},
-		{pvMate3, false, "9i5i 1048573 8620", []string{
-			"1 2 1615 0 191 0 [9i9a+]",
-			"2 6 1610 0 534 0 [9i9a+]",
-			"3 11 1048573 3 9154 0 [9i5i]",
+		{pvMate3, false, []string{
+			"1 1615 0 9i9a+",
+			"2 1610 0 9i9a+",
+			"3 1048573 3 9i5i",
 		}},
-		{pvMate3, true, "9i5i 1048573 13113", []string{
-			"1 2 1615 0 191 0 [9i9a+]",
-			"2 6 1610 0 534 0 [9i9a+ 6b6c]",
-			"3 8 1048573 3 8982 0 [9i5i 5a4a G*5a]",
-			"4 12 1048573 3 22095 0 [9i5i 5a4a G*5a]",
+		{pvMate3, true, []string{
+			"1 1615 0 9i9a+",
+			"2 1610 0 9i9a+",
+			"3 1048573 3 9i5i",
+			"4 1048573 3 9i5i",
 		}},
-		{bishopsInHand, false, "8g8f 2 78513", []string{
-			"1 6 12 0 209 0 [B*5e]",
-			"2 9 0 0 1707 0 [B*5e]",
-			"3 11 2 0 80220 0 [8g8f]",
+		{bishopsInHand, false, []string{
+			"1 12 0 B*5e",
+			"2 0 0 B*5e",
+			"3 2 0 8g8f",
 		}},
-		{bishopsInHand, true, "8g8f 2 79911", []string{
-			"1 6 12 0 209 0 [B*5e]",
-			"2 9 0 0 1707 0 [B*5e B*5d]",
-			"3 11 2 0 81618 2 [8g8f B*5e B*6f]",
+		{bishopsInHand, true, []string{
+			"1 12 0 B*5e",
+			"2 0 0 B*5e",
+			"3 2 0 8g8f",
 		}},
-		{"startpos moves 2g2f 8c8d 2f2e 8d8e 2e2d 2c2d 2h2d", false, "8e8f -90 6446", []string{
-			"1 4 19 0 109 0 [8b5b]",
-			"2 10 -15 0 875 0 [8e8f]",
-			"3 11 -90 0 7321 0 [8e8f]",
+		{"startpos moves 2g2f 8c8d 2f2e 8d8e 2e2d 2c2d 2h2d", false, []string{
+			"1 19 0 8b5b",
+			"2 -15 0 8e8f",
+			"3 -90 0 8e8f",
 		}},
-		{"startpos moves 2g2f 8c8d 2f2e 8d8e 2e2d 2c2d 2h2d", true, "8e8f -90 15538", []string{
-			"1 4 19 0 109 0 [8b5b]",
-			"2 10 -15 0 875 0 [8e8f P*2c]",
-			"3 11 -90 0 4063 0 [8e8f P*2c 8f8g+]",
-			"4 12 -90 0 19601 0 [8e8f P*2c 8f8g+ 2c2b+]",
+		{"startpos moves 2g2f 8c8d 2f2e 8d8e 2e2d 2c2d 2h2d", true, []string{
+			"1 19 0 8b5b",
+			"2 -15 0 8e8f",
+			"3 -90 0 8e8f",
+			"4 -90 0 8e8f",
 		}},
 	} {
-		for _, n := range []int{0, 1} {
-			t.Run(fmt.Sprintf("%s/tt=%v/%d", tc.pos, tc.tt, n), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/tt=%v", tc.pos, tc.tt), func(t *testing.T) {
+			var all [2]string
+			for n := range all {
 				infos, res := collectInfos(t, tc.pos, Options{Depth: len(tc.infos), TT: tc.tt, MultiPV: n, Exact: true})
-				if got := fmt.Sprintf("%s %d %d", res.Action, res.Score, res.Nodes); got != tc.result {
-					t.Errorf("result=%q, want %q", got, tc.result)
-				}
 				for k, i := range infos {
-					got := fmt.Sprintf("%d %d %d %d %d %d %v", i.Depth, i.SelDepth, i.ScoreCP, i.Mate, i.Nodes, i.HashFull, i.PV)
-					if got != tc.infos[k] || i.MultiPV != 0 {
-						t.Errorf("info=%q (multipv %d), want %q", got, i.MultiPV, tc.infos[k])
+					if got := fmt.Sprintf("%d %d %d %s", i.Depth, i.ScoreCP, i.Mate, i.PV[0]); got != tc.infos[k] {
+						t.Errorf("MultiPV %d: %q, want %q", n, got, tc.infos[k])
+					}
+					if i.MultiPV != 0 {
+						t.Errorf("MultiPV %d: rank=%d, want 0", n, i.MultiPV)
 					}
 				}
-			})
-		}
+				last := infos[len(infos)-1]
+				if res.Score != last.ScoreCP || res.Action.String() != last.PV[0].String() {
+					t.Errorf("MultiPV %d: result %s %d differs from the last info", n, res.Action, res.Score)
+				}
+				all[n] = fmt.Sprintf("%v %v", infos, res)
+			}
+			if all[0] != all[1] {
+				t.Errorf("MultiPV 0 and 1 differ:\n%s\n%s", all[0], all[1])
+			}
+		})
 	}
 }
 

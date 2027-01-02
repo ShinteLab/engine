@@ -173,9 +173,9 @@ type searcher struct {
 	//同一手の重複記録はしない。
 	killer [maxKillerPly][2]*shogi.Action
 
-	//手番Index × 移動元sq × 移動先sq のhistoryスコア。打ちは対象外
-	//(シンプルさ優先。打ちのhistoryは今回のスコープ外)。
-	history [2][81][81]int
+	//手番Index × 移動元sq × 移動先sq の点数(historyIndex)。読みを打ち切らせた静かな手ほど高い。
+	//打つ手は、移動元の代わりに駒の種類で分ける(81 から先の 7 行)。
+	history [2][81 + 7][81]int
 
 	//並べ替えの作業領域。並べ終えてから次の深さへ進むので、1 つを使い回せる
 	orderBuf []scoredAction
@@ -692,10 +692,10 @@ func (s *searcher) negamax(ctx context.Context, b *shogi.Board, depth, ply int, 
 			alpha = best
 		}
 		if alpha >= beta {
-			//βカット: 捕獲でも打ちでもない手なら killer/history を更新する。
-			if !a.Hit() && a.Enemy() == nil {
+			//βカット: 捕獲でない手なら killer/history を更新する。
+			if a.Enemy() == nil {
 				s.recordKiller(ply, a)
-				s.recordHistory(moverIdx, a, depth)
+				s.rewardHistory(moverIdx, actions[:i+1], depth)
 			}
 			break
 		}
@@ -790,14 +790,40 @@ func (s *searcher) recordKiller(ply int, a *shogi.Action) {
 	s.killer[ply][0] = a
 }
 
-// history テーブルを更新する(beta カット時、depth*depth を加算)。
-// 打ちは対象外(シンプルさ優先)。
-func (s *searcher) recordHistory(moverIdx int, a *shogi.Action, depth int) {
-	fx, fy := a.BeforeXY()
+const (
+	//history の点数の上限(絶対値)。killer や取る手の点数より小さくしておく
+	historyMax = 1 << 14
+	//1 回の加点・減点の上限
+	historyMaxBonus = 1 << 11
+)
+
+// historyIndex は history の行と列。打つ手は、移動元の代わりに駒の種類で分ける。
+func historyIndex(a *shogi.Action) (from, to int) {
 	tx, ty := a.AfterXY()
-	from := squareIndex(fx, fy)
-	to := squareIndex(tx, ty)
-	s.history[moverIdx][from][to] += depth * depth
+	to = squareIndex(tx, ty)
+	if a.Hit() {
+		return 81 + int(a.HitType()), to
+	}
+	fx, fy := a.BeforeXY()
+	return squareIndex(fx, fy), to
+}
+
+// rewardHistory は、読みを打ち切らせた手(tried の最後)に加点し、先に読んで外れた静かな手を減点する。
+// 上限に近いほど動きを小さくするので、長く読んでも点数が膨らまず、最近の傾向に追従する。
+func (s *searcher) rewardHistory(moverIdx int, tried []*shogi.Action, depth int) {
+	bonus := min(32*depth*depth, historyMaxBonus)
+	for i, a := range tried {
+		if a.Enemy() != nil {
+			continue
+		}
+		d := -bonus
+		if i == len(tried)-1 {
+			d = bonus
+		}
+		from, to := historyIndex(a)
+		h := &s.history[moverIdx][from][to]
+		*h += d - *h*bonus/historyMax
+	}
 }
 
 func squareIndex(x, y int) int {
@@ -883,13 +909,8 @@ func (s *searcher) heuristicOrderValue(a, ttBest *shogi.Action, ply, moverIdx in
 		}
 	}
 
-	if !a.Hit() {
-		fx, fy := a.BeforeXY()
-		tx, ty := a.AfterXY()
-		return s.history[moverIdx][squareIndex(fx, fy)][squareIndex(tx, ty)]
-	}
-
-	return 0
+	from, to := historyIndex(a)
+	return s.history[moverIdx][from][to]
 }
 
 // 反復深化用: 前の深さの候補を順位の順で先頭に並べ替える(それ以外の順序は維持)。
