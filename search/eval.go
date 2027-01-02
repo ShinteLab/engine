@@ -2,8 +2,8 @@ package search
 
 import "github.com/ShinteLab/engine"
 
-// 評価関数: 駒得(Material)差分 + 駒位置(PST)差分。
-// どちらも「手番側から見た自分 - 相手」の形で返す。
+// 評価関数: 駒得(Material)差分 + 駒位置(PST)差分 + 玉の守り(king.go)差分。
+// どれも「手番側から見た自分 - 相手」の形で返す。
 func eval(b *shogi.Board) int {
 	t := b.Turn()
 	e := t.Next()
@@ -11,7 +11,9 @@ func eval(b *shogi.Board) int {
 	material := b.Material(t) - b.Material(e)
 	positional := pstScore(b, t) - pstScore(b, e)
 
-	return material + positional
+	king := kingScore(b, t) - kingScore(b, e)
+
+	return material + positional + king
 }
 
 // 駒位置評価(PST: Piece-Square Table)。

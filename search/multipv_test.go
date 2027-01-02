@@ -169,8 +169,9 @@ func TestMultiPVLines(t *testing.T) {
 	}
 }
 
-// 枝刈りなしの読みでは、深さごとの指し手・評価値・詰みの手数が、MultiPV を足す前のコードで採った値と
-// 同じこと。手の並べ方や枝刈りを変えても、ここは変わらない(変わったら、読みの正しさが崩れている)。
+// 枝刈りなしの読みでは、深さごとの指し手・評価値・詰みの手数が、決まった値と同じこと。手の並べ方や
+// 枝刈りを変えても、ここは変わらない(変わったら、読みの正しさが崩れている)。
+// 評価関数を変えたときだけ採り直す(最後は 2027-01-02、玉の守りを足したとき)。詰みの手数は変わらない。
 // 候補の数の指定は、0 と 1 で何もかも同じこと。
 func TestSingleLineIsUnchanged(t *testing.T) {
 	for _, tc := range []struct {
@@ -179,47 +180,47 @@ func TestSingleLineIsUnchanged(t *testing.T) {
 		infos []string //深さ 評価値 詰みの手数 手
 	}{
 		{shogi.StartPos, false, []string{
-			"1 9 0 2h5h",
-			"2 0 0 2h5h",
-			"3 5 0 2h5h",
+			"1 160 0 5i6h",
+			"2 0 0 5i6h",
+			"3 163 0 5i6h",
 		}},
 		{shogi.StartPos, true, []string{
-			"1 9 0 2h5h",
-			"2 0 0 2h5h",
-			"3 5 0 2h5h",
-			"4 0 0 2h5h",
+			"1 160 0 5i6h",
+			"2 0 0 5i6h",
+			"3 163 0 5i6h",
+			"4 0 0 5i6h",
 		}},
 		{pvMate3, false, []string{
-			"1 1615 0 9i9a+",
-			"2 1610 0 9i9a+",
+			"1 1996 0 9i9c+",
+			"2 1911 0 9i9c+",
 			"3 1048573 3 9i5i",
 		}},
 		{pvMate3, true, []string{
-			"1 1615 0 9i9a+",
-			"2 1610 0 9i9a+",
+			"1 1996 0 9i9c+",
+			"2 1911 0 9i9c+",
 			"3 1048573 3 9i5i",
 			"4 1048573 3 9i5i",
 		}},
 		{bishopsInHand, false, []string{
-			"1 12 0 B*5e",
-			"2 0 0 B*5e",
-			"3 2 0 8g8f",
+			"1 188 0 B*8f",
+			"2 13 0 B*8f",
+			"3 89 0 5i6h",
 		}},
 		{bishopsInHand, true, []string{
-			"1 12 0 B*5e",
-			"2 0 0 B*5e",
-			"3 2 0 8g8f",
+			"1 188 0 B*8f",
+			"2 13 0 B*8f",
+			"3 89 0 5i6h",
 		}},
 		{"startpos moves 2g2f 8c8d 2f2e 8d8e 2e2d 2c2d 2h2d", false, []string{
-			"1 19 0 8b5b",
-			"2 -15 0 8e8f",
-			"3 -90 0 8e8f",
+			"1 244 0 8b5b",
+			"2 0 0 8e8f",
+			"3 -48 0 8e8f",
 		}},
 		{"startpos moves 2g2f 8c8d 2f2e 8d8e 2e2d 2c2d 2h2d", true, []string{
-			"1 19 0 8b5b",
-			"2 -15 0 8e8f",
-			"3 -90 0 8e8f",
-			"4 -90 0 8e8f",
+			"1 244 0 8b5b",
+			"2 0 0 8e8f",
+			"3 -48 0 8e8f",
+			"4 -48 0 8e8f",
 		}},
 	} {
 		t.Run(fmt.Sprintf("%s/tt=%v", tc.pos, tc.tt), func(t *testing.T) {

@@ -307,9 +307,10 @@ func TestTTOnOffScoreMatches(t *testing.T) {
 }
 
 // 置換表 on で depth4 の Nodes が TT off より減ることを確認する。
+// 初期局面は枝刈りで読む量がもともと少なく、差がはっきり出ないので、少し進めた局面で見る。
 func TestTTReducesNodesAtDepth4(t *testing.T) {
 
-	b, err := shogi.NewBoard(shogi.StartPos)
+	b, err := shogi.NewBoard("startpos moves 7g7f 3c3d 2g2f 8c8d")
 	if err != nil {
 		t.Fatalf("NewBoard() error: %v", err)
 	}
