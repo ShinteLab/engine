@@ -15,19 +15,21 @@
 
 ## 使いはじめる
 
-付属のエンジン `shinte-engine` をビルドして、将棋ソフトにエンジンとして登録します。
+付属のエンジン `shinte-engine` を好きな場所に置いて、将棋ソフトにエンジンとして登録します。
 
 ```bash
-go build -o _dist/shinte-engine.exe ./cmd/shinte-engine
+go run ./_cmd/build.go install -dest "D:/Program Files/shinte-engine"
 ```
 
-ソースを取得せずに入れることもできます（v0.4.0 から）。
+場所を `_cmd/local.env` に `DEPLOY_DEST=D:/Program Files/shinte-engine` と書いておけば、次からは `-dest` が要りません。同じ場所の exe が置き換わるので、新しくしても登録し直さずに済みます。将棋ソフトがエンジンを使っている間は置き換えられないので、閉じてから実行してください。
+
+ほかの PC に渡すときは、Windows・macOS・Linux 用の zip を `dist/` に作れます。
 
 ```bash
-go install github.com/ShinteLab/engine/cmd/shinte-engine@latest
+go run ./_cmd/build.go dist
 ```
 
-将棋ソフトには「shinte-engine 0.4.0」のように、バージョン付きの名前で出ます。次の設定を変えられます。
+将棋ソフトには「shinte-engine 0.9.0」のように、バージョン付きの名前で出ます。次の設定を変えられます。
 
 | 設定 | 内容 | 既定 |
 |---|---|---|

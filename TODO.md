@@ -136,8 +136,12 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
       `StartWithLogFile`。起動のたびに 1 つ増えるので、新しい 10 個だけ残す
 - [x] 名前・バージョン・作者を埋める
       「shinte-engine <版>」・ShinteLab。版は書かずに git のタグから入る
-- [ ] 配る手順を決める
-      今は自分で `go build` / `go install` するだけ。zip とリリースの作り方は決めていない
+- [x] 置き場所への配置と、zip の作り方を決める（2027-01-02）
+      `_cmd/build.go` の `install`（`DEPLOY_DEST` の exe を置き換える）と `dist`（Windows・macOS・Linux の zip）。
+      版は git のタグから入るので、ほかのリポジトリにある `versionup` などは無い。Windows と Linux（WSL）で
+      確かめた。macOS 用は、ビルドできることしか確かめていない
+- [ ] リリースの CI を作る
+      タグから zip を作って GitHub の Releases に置く。配り始めるときに、prokishi の `release.yml` を手本に作る
 
 ## 5. USI の細かい穴
 
