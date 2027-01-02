@@ -117,10 +117,15 @@ ikkyoku(USIクライアント) ──stdin/stdout(USI)──> エンジンのプ
       深さ以内のとき。合法手が 1 つなら、持ち時間のある対局の `go` でだけ、1 手読んですぐ指す
       （`go movetime`・`go infinite` は検討なので読み続ける）。検討で `MultiPV` が 2 以上のときは、
       1 番手が詰みでも残りの候補を読み続ける
+- [x] 大きく負けていたら投了できるようにする（2027-01-02）
+      `ResignValue`。対局の `go` でだけ、評価値が 2 つの深さで続けて −この値以下なら投了する
+      （時間で打ち切られた最後の深さだけを見ると、悪い手だけを読んで早まることがある）。
+      既定の 99999 は投了しない。同じ exe どうしで片方だけ 3000 にして 100 局指させると、
+      49 勝 49 敗 2 分で、負けの 40 局が投了だった。ikkyoku の同梱エンジンには無い
 - [x] 配る exe を通常のディレクトリに置く
       `cmd/shinte-engine` は `go build ./...` と `go test ./...` の対象
 - [x] `setoption` で深さなどを変えられるようにし、`usi` の応答で宣言する
-      `Threads`・`USI_Hash`（MB）・`DepthLimit`（0 は上限なし）・`MultiPV`。次の探索から効く。
+      `Threads`・`USI_Hash`（MB）・`DepthLimit`（0 は上限なし）・`MultiPV`・`ResignValue`。次の探索から効く。
       宣言は `OptionDeclarer` を実装したエンジンなら出る（サンプルは実装していない）
 - [x] ログの出力先を決める
       どれも利用者のキャッシュ用フォルダ（`os.UserCacheDir()`。Windows は `%LOCALAPPDATA%`）の
