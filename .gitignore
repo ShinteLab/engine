@@ -1,0 +1,12 @@
+.*
+!.gitignore
+!.github
+*.log
+*.exe
+
+# 手元のビルドの出力
+/_dist/
+# 配布物の zip（_cmd/build.go dist）
+/dist/
+# 置き場所など人ごとの値（_cmd/build.go が読む）
+/_cmd/local.env
