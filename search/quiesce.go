@@ -53,8 +53,12 @@ func (s *searcher) quiesce(ctx context.Context, b *shogi.Board, alpha, beta, ply
 		}
 
 		captures := b.Captures()
+		if !s.exact {
+			//取り返されて損をする手は、読んでも今の評価値(stand-pat)を超えにくい
+			captures = slices.DeleteFunc(captures, func(a *shogi.Action) bool { return b.SEE(a) < 0 })
+		}
 		slices.SortStableFunc(captures, func(x, y *shogi.Action) int {
-			return cmp.Compare(captureValue(y), captureValue(x))
+			return cmp.Compare(captureOrder(b, y), captureOrder(b, x))
 		})
 
 		for _, a := range captures {

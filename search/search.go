@@ -656,7 +656,7 @@ func (s *searcher) negamax(ctx context.Context, b *shogi.Board, depth, ply int, 
 	}
 
 	moverIdx := b.Turn().Index()
-	s.orderMovesWithHeuristics(actions, ttBest, ply, moverIdx)
+	s.orderMovesWithHeuristics(b, actions, ttBest, ply, moverIdx)
 
 	//王手されているときは、どの手も玉の生き死にに関わるので浅くしない
 	canReduce := !s.exact && depth >= lmrMinDepth && len(actions) > lmrMinMoves && !b.InCheck()
@@ -868,6 +868,12 @@ func moveOrderValue(a, ttBest *shogi.Action) int {
 	return captureValue(a)
 }
 
+// captureOrder は取る手どうしの順。取れる駒が高い順で、同じなら安い駒で取る手を先にする。
+func captureOrder(b *shogi.Board, a *shogi.Action) int {
+	//駒の価値は 100 の倍数。取る側の差が、取れる駒の差をひっくり返さないようにする
+	return captureValue(a)*16 - b.MoverType(a).Value()/100
+}
+
 func captureValue(a *shogi.Action) int {
 	e := a.Enemy()
 	if e == nil {
@@ -876,11 +882,11 @@ func captureValue(a *shogi.Action) int {
 	return e.Type().Value()
 }
 
-// negamax内の手の並べ替え: ttBest > 捕獲(価値降順) > killer1/killer2 >
-// history降順 > その他。同点なら元の順序を維持する。
-func (s *searcher) orderMovesWithHeuristics(actions []*shogi.Action, ttBest *shogi.Action, ply, moverIdx int) {
+// negamax内の手の並べ替え: ttBest > 損をしない捕獲(価値降順) > killer1/killer2 >
+// history降順 > 損をする捕獲(Board.SEE)。同点なら元の順序を維持する。
+func (s *searcher) orderMovesWithHeuristics(b *shogi.Board, actions []*shogi.Action, ttBest *shogi.Action, ply, moverIdx int) {
 	s.orderBuf = sortByScore(actions, s.orderBuf, func(a *shogi.Action) int {
-		return s.heuristicOrderValue(a, ttBest, ply, moverIdx)
+		return s.heuristicOrderValue(b, a, ttBest, ply, moverIdx)
 	})
 }
 
@@ -890,14 +896,18 @@ const (
 	killer2Value     = killer1Value - 1
 )
 
-func (s *searcher) heuristicOrderValue(a, ttBest *shogi.Action, ply, moverIdx int) int {
+func (s *searcher) heuristicOrderValue(b *shogi.Board, a, ttBest *shogi.Action, ply, moverIdx int) int {
 
 	if ttBest != nil && a.Equal(ttBest) {
 		return ttBestOrderValue
 	}
 
-	if cv := captureValue(a); cv >= 0 {
-		return captureOrderBase + cv
+	if a.Enemy() != nil {
+		//取り返されて損をする手は、静かな手よりも後に読む
+		if see := b.SEE(a); see < 0 {
+			return see - captureOrderBase
+		}
+		return captureOrderBase + captureOrder(b, a)
 	}
 
 	if ply >= 0 && ply < maxKillerPly {
