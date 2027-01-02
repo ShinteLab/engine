@@ -50,6 +50,7 @@ type settings struct {
 type engine struct {
 	version   string
 	thinkTime time.Duration //テストで差し替える
+	watch     *watch        //応答が止まったときの見張り。無くてもよい
 
 	mu      sync.Mutex
 	set     settings
@@ -178,6 +179,7 @@ func (e *engine) GetBest(b *shogi.Board) (*shogi.Action, error) {
 // ただし検討で複数の候補を出しているときは、1 番手が詰みでも、残りの候補を読み続ける。
 func (e *engine) GetBestContext(ctx context.Context, b *shogi.Board, info func(shogi.Info)) (*shogi.Action, error) {
 
+	e.watch.begin(ctx)
 	set, table := e.begin()
 	limits := shogi.GoLimits(ctx)
 	onlyMove := len(b.Candidate()) == 1
@@ -236,6 +238,7 @@ func (e *engine) GetBestContext(ctx context.Context, b *shogi.Board, info func(s
 // GetMate は go mate の詰み探索。
 // 時間切れや手数の上限で分からなかったときはエラーになり、USI では timeout と答える。
 func (e *engine) GetMate(ctx context.Context, b *shogi.Board) ([]*shogi.Action, error) {
+	e.watch.begin(ctx)
 	moves, _, err := search.Mate(ctx, b, mateMaxDepth)
 	return moves, err
 }

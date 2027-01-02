@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	wlog "github.com/wenteasy/log"
 )
@@ -40,13 +41,33 @@ func Init() (io.Closer, error) {
 	return w, nil
 }
 
-func openFile() (*wlog.RollingFileWriter, error) {
-
+// dir はログを書くフォルダ。
+func dir() (string, error) {
 	base, err := os.UserCacheDir()
 	if err != nil {
-		return nil, fmt.Errorf("os.UserCacheDir() error: %w", err)
+		return "", fmt.Errorf("os.UserCacheDir() error: %w", err)
 	}
-	w, err := wlog.NewRollingFileWriter(filepath.Join(base, dirName), wlog.Day)
+	return filepath.Join(base, dirName), nil
+}
+
+// WriteFile はログと同じフォルダに、1 回限りのファイルを作ってパスを返す
+// (shinte-engine_<kind>_<日時>_<pid>.txt)。ログの片付けでは消えない。
+func WriteFile(kind string, b []byte) (string, error) {
+	d, err := dir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(d, fmt.Sprintf("%s_%s_%s_%d.txt", filePrefix, kind, time.Now().Format("20060102-150405"), os.Getpid()))
+	return path, os.WriteFile(path, b, 0o644)
+}
+
+func openFile() (*wlog.RollingFileWriter, error) {
+
+	d, err := dir()
+	if err != nil {
+		return nil, err
+	}
+	w, err := wlog.NewRollingFileWriter(d, wlog.Day)
 	if err != nil {
 		return nil, fmt.Errorf("NewRollingFileWriter() error: %w", err)
 	}
