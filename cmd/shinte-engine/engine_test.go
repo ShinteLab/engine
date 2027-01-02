@@ -118,6 +118,7 @@ func TestUSIResponse(t *testing.T) {
 		{"USI_Hash", "16", 1, 1024},
 		{"DepthLimit", "0", 0, 127},
 		{"MultiPV", "1", 1, 128},
+		{"ResignValue", "99999", 0, 99999},
 	}
 	for _, w := range want {
 		line := s.answer()
@@ -136,23 +137,26 @@ func TestSetOption(t *testing.T) {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	defer slog.SetDefault(prev)
 
-	base := settings{threads: 2, hashMB: 32, depthLimit: 5, multiPV: 2}
+	base := settings{threads: 2, hashMB: 32, depthLimit: 5, multiPV: 2, resign: 3000}
 	for _, tc := range []struct {
 		name, value string
 		want        settings
 	}{
-		{"Threads", "4", settings{4, 32, 5, 2}},
-		{"Threads", "0", settings{1, 32, 5, 2}},
-		{"Threads", "1000", settings{256, 32, 5, 2}},
-		{"USI_Hash", "64", settings{2, 64, 5, 2}},
-		{"USI_Hash", "-5", settings{2, 1, 5, 2}},
-		{"USI_Hash", "99999999999999999999999", settings{2, 1024, 5, 2}},
-		{"USI_Hash", "-99999999999999999999999", settings{2, 1, 5, 2}},
-		{"DepthLimit", "0", settings{2, 32, 0, 2}},
-		{"DepthLimit", "128", settings{2, 32, 127, 2}},
-		{"MultiPV", "3", settings{2, 32, 5, 3}},
-		{"MultiPV", "0", settings{2, 32, 5, 1}},
-		{"MultiPV", "500", settings{2, 32, 5, 128}},
+		{"Threads", "4", settings{4, 32, 5, 2, 3000}},
+		{"Threads", "0", settings{1, 32, 5, 2, 3000}},
+		{"Threads", "1000", settings{256, 32, 5, 2, 3000}},
+		{"USI_Hash", "64", settings{2, 64, 5, 2, 3000}},
+		{"USI_Hash", "-5", settings{2, 1, 5, 2, 3000}},
+		{"USI_Hash", "99999999999999999999999", settings{2, 1024, 5, 2, 3000}},
+		{"USI_Hash", "-99999999999999999999999", settings{2, 1, 5, 2, 3000}},
+		{"DepthLimit", "0", settings{2, 32, 0, 2, 3000}},
+		{"DepthLimit", "128", settings{2, 32, 127, 2, 3000}},
+		{"MultiPV", "3", settings{2, 32, 5, 3, 3000}},
+		{"MultiPV", "0", settings{2, 32, 5, 1, 3000}},
+		{"MultiPV", "500", settings{2, 32, 5, 128, 3000}},
+		{"ResignValue", "2500", settings{2, 32, 5, 2, 2500}},
+		{"ResignValue", "-1", settings{2, 32, 5, 2, 0}},
+		{"ResignValue", "100000", settings{2, 32, 5, 2, 99999}},
 		//数でない値と、知らない名前は無視する
 		{"Threads", "", base},
 		{"Threads", "many", base},
@@ -498,6 +502,70 @@ func TestGoLimits(t *testing.T) {
 		s.answer()
 		if got := s.lastInfo().Depth; got != tc.want {
 			t.Errorf("DepthLimit %s, %s: depth=%d, want %d", tc.limit, tc.cmd, got, tc.want)
+		}
+	}
+}
+
+// 大きく負けているときの投了。対局のときだけで、既定では投了しないこと。
+func TestResignValue(t *testing.T) {
+	const (
+		//後手番。先手の持ち駒が多く、詰んではいないが大差
+		losing = "position sfen 4k4/9/9/9/9/9/PPPPPPPPP/9/4K4 w 2R2B2G 1"
+		//同じ局面の先手番。大差で勝っている
+		winning = "position sfen 4k4/9/9/9/9/9/PPPPPPPPP/9/4K4 b 2R2B2G 1"
+	)
+	s := start(t, newEngine(""))
+	s.send("setoption name DepthLimit value 3", "setoption name Threads value 1")
+	for _, tc := range []struct {
+		name, position, value, cmd string
+		resign                     bool
+	}{
+		{"既定", losing, "99999", "go byoyomi 1000", false},
+		{"対局", losing, "3000", "go byoyomi 1000", true},
+		{"持ち時間が 0", losing, "3000", "go btime 0 wtime 0", true},
+		{"差が届かない", losing, "50000", "go byoyomi 1000", false},
+		{"勝っている", winning, "3000", "go byoyomi 1000", false},
+		{"movetime", losing, "3000", "go movetime 1000", false},
+		{"nodes", losing, "3000", "go nodes 5000", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.send("setoption name ResignValue value "+tc.value, tc.position, tc.cmd)
+			got := s.answer()
+			if (got == "bestmove resign") != tc.resign {
+				t.Errorf("got %q, last score %d", got, s.lastInfo().ScoreCP)
+			}
+			//投了するときも、評価値は出す
+			if in := s.lastInfo(); in.Depth != 3 {
+				t.Errorf("info=%+v", in)
+			}
+		})
+	}
+
+	s.send("setoption name ResignValue value 3000", losing, "go infinite", "stop")
+	if got := s.answer(); got == "bestmove resign" {
+		t.Error("resigned in analysis")
+	}
+}
+
+func TestShouldResign(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		scores []int
+		value  int
+		want   bool
+	}{
+		{"続けて悪い", []int{-100, -3000, -3500}, 3000, true},
+		{"詰まされる", []int{-3200, -1048574}, 3000, true},
+		{"ちょうど", []int{-3000, -3000}, 3000, true},
+		{"最後だけ悪い(打ち切りかもしれない)", []int{-500, -4000}, 3000, false},
+		{"持ち直した", []int{-4000, -4000, -2000}, 3000, false},
+		{"1 つの深さしか読んでいない", []int{-9000}, 3000, false},
+		{"読めていない", nil, 3000, false},
+		{"投了しない設定", []int{-1048570, -1048574}, resignNever, false},
+		{"互角でも投了する設定", []int{0, 0}, 0, true},
+	} {
+		if got := shouldResign(tc.scores, tc.value); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

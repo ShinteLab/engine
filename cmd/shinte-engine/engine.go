@@ -32,7 +32,11 @@ const (
 	optHash       = "USI_Hash"
 	optDepthLimit = "DepthLimit"
 	optMultiPV    = "MultiPV"
+	optResign     = "ResignValue"
 )
+
+// resignNever は ResignValue の既定値で、投了しないことを表す(詰まされたときは投了する)。
+const resignNever = 99999
 
 // settings は setoption で変わる値。
 type settings struct {
@@ -40,6 +44,7 @@ type settings struct {
 	hashMB     int //置換表の大きさ(MB)
 	depthLimit int //読む深さの上限。0 なら上限なし
 	multiPV    int //候補の手をいくつ出すか
+	resign     int //評価値が -resign 以下なら投了する。resignNever なら投了しない
 }
 
 // engine は配布用のエンジン本体。
@@ -78,6 +83,7 @@ func newEngine(version string) *engine {
 			threads: min(runtime.NumCPU(), 8),
 			hashMB:  16,
 			multiPV: 1,
+			resign:  resignNever,
 		},
 	}
 }
@@ -100,6 +106,7 @@ func (e *engine) Options() []shogi.Option {
 		spin(optHash, def.hashMB, 1, 1024),
 		spin(optDepthLimit, def.depthLimit, 0, maxDepth),
 		spin(optMultiPV, def.multiPV, 1, 128),
+		spin(optResign, def.resign, 0, resignNever),
 	}
 }
 
@@ -134,6 +141,8 @@ func (e *engine) SetOption(name, value string) {
 			e.set.depthLimit = n
 		case optMultiPV:
 			e.set.multiPV = n
+		case optResign:
+			e.set.resign = n
 		}
 		return
 	}
@@ -177,6 +186,7 @@ func (e *engine) GetBest(b *shogi.Board) (*shogi.Action, error) {
 // go depth / go nodes があれば、その上限でも止まる。
 // 詰みを証明できたときと、対局で合法手が 1 つしか無いときは、時間が余っていても指す。
 // ただし検討で複数の候補を出しているときは、1 番手が詰みでも、残りの候補を読み続ける。
+// 対局で ResignValue より悪ければ投了する。
 func (e *engine) GetBestContext(ctx context.Context, b *shogi.Board, info func(shogi.Info)) (*shogi.Action, error) {
 
 	e.watch.begin(ctx)
@@ -209,8 +219,12 @@ func (e *engine) GetBestContext(ctx context.Context, b *shogi.Board, info func(s
 			opt.Movetime = e.thinkTime
 		}
 	}
-	if info != nil {
-		opt.Info = func(i search.Info) {
+	var scores []int //深さごとの、1 番手の評価値
+	opt.Info = func(i search.Info) {
+		if i.MultiPV <= 1 {
+			scores = append(scores, i.ScoreCP)
+		}
+		if info != nil {
 			info(shogi.Info{
 				Depth:    i.Depth,
 				SelDepth: i.SelDepth,
@@ -232,7 +246,21 @@ func (e *engine) GetBestContext(ctx context.Context, b *shogi.Board, info func(s
 	if err != nil {
 		return nil, err
 	}
+	if shogi.InGame(ctx) && shouldResign(scores, set.resign) {
+		log.Info("ResignValue より悪いので投了します", "score", res.Score, "ResignValue", set.resign)
+		return shogi.ResignAction(), nil
+	}
 	return res.Action, nil
+}
+
+// shouldResign は、深さごとの評価値 scores から、投了してよいかを返す。
+//
+// 時間で打ち切られた最後の深さは、良い手を読む前に止まって、悪い手の値だけが残っていることがある。
+// それで投了しないよう、1 つ前の深さでも同じくらい悪いことを確かめる。
+// 詰まされる読みも評価値が大きく負なので、ここに含まれる。
+func shouldResign(scores []int, value int) bool {
+	n := len(scores)
+	return value < resignNever && n >= 2 && scores[n-1] <= -value && scores[n-2] <= -value
 }
 
 // GetMate は go mate の詰み探索。
