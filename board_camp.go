@@ -204,8 +204,7 @@ func (b *CampBoard) pseudoCandidate() []*Action {
 
 			if !p2 {
 				if hasMoveMask(b.ownTurn, t, sq) {
-					a := NewAction(fmt.Sprintf("%s*%v", t.Mark(), pos))
-					actions = append(actions, a)
+					actions = append(actions, newDropAction(t, pos))
 				}
 			}
 		}
@@ -250,12 +249,28 @@ func (b *CampBoard) hasAll() []PieceType {
 
 // その駒での移動箇所を取得
 func (b *CampBoard) canBit(t PieceType) []*Action {
+	return b.moves(t, false)
+}
 
-	actions := make([]*Action, 0, 16)
+// 駒を取る手だけの擬似合法手。並びは pseudoCandidate から取る手を抜き出したものと同じ。
+func (b *CampBoard) pseudoCaptures() []*Action {
+	var actions []*Action
+	for idx := range b.typBoards {
+		actions = append(actions, b.moves(PieceType(idx), true)...)
+	}
+	return actions
+}
+
+// 種別 t の駒を動かす手。onlyCaptures なら敵の駒を取る手だけ。
+func (b *CampBoard) moves(t PieceType, onlyCaptures bool) []*Action {
+
 	bit := &b.typBoards[t]
-
 	if bit.isZero() {
-		return actions
+		return nil
+	}
+	var actions []*Action
+	if !onlyCaptures {
+		actions = make([]*Action, 0, 16)
 	}
 
 	//すでに成っている
@@ -273,6 +288,9 @@ func (b *CampBoard) canBit(t PieceType) []*Action {
 		//利きを取得し、自陣の駒がある場所を除外
 		moves := attacks(b.ownTurn, t, sq, &occ)
 		moves.andNot(&b.board)
+		if onlyCaptures {
+			moves.and(&b.enemy.board)
+		}
 
 		moves.forEach(func(dst int) {
 

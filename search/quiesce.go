@@ -1,8 +1,9 @@
 package search
 
 import (
+	"cmp"
 	"context"
-	"sort"
+	"slices"
 	"sync/atomic"
 
 	"github.com/ShinteLab/engine"
@@ -51,16 +52,9 @@ func (s *searcher) quiesce(ctx context.Context, b *shogi.Board, alpha, beta, ply
 			return alpha
 		}
 
-		actions := b.Candidate()
-
-		captures := make([]*shogi.Action, 0, len(actions))
-		for _, a := range actions {
-			if a.Enemy() != nil {
-				captures = append(captures, a)
-			}
-		}
-		sort.SliceStable(captures, func(i, j int) bool {
-			return captureValue(captures[i]) > captureValue(captures[j])
+		captures := b.Captures()
+		slices.SortStableFunc(captures, func(x, y *shogi.Action) int {
+			return cmp.Compare(captureValue(y), captureValue(x))
 		})
 
 		for _, a := range captures {

@@ -2,6 +2,7 @@ package shogi
 
 import (
 	"math/rand"
+	"reflect"
 	"sort"
 	"testing"
 )
@@ -81,4 +82,66 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// Captures が、Candidate から駒を取る手を抜き出したものと、並びも中身も同じこと。
+// 打つ手が、文字列から作ったものと同じこと。玉の無い局面でも見る。
+func TestCapturesMatchCandidate(t *testing.T) {
+
+	r := rand.New(rand.NewSource(20270105))
+	captures, drops, checks := 0, 0, 0
+	for g := 0; g < 12; g++ {
+		start := StartPos
+		if g%4 == 3 {
+			start = "sfen 4k4/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSG1GSNL b 2P2p 1" //先手の玉が無い
+		}
+		b, err := NewBoard(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for p := 0; p < 150; p++ {
+			all := b.Candidate()
+			if len(all) == 0 {
+				break
+			}
+			if b.InCheck() {
+				checks++
+			}
+			var want []*Action
+			for _, a := range all {
+				if a.Enemy() != nil {
+					want = append(want, a)
+				}
+				if a.Hit() {
+					drops++
+					if parsed := NewAction(a.String()); !reflect.DeepEqual(a, parsed) {
+						t.Fatalf("game %d ply %d: drop %s = %#v, want %#v", g, p, a, *a, *parsed)
+					}
+				}
+			}
+			got := b.Captures()
+			if len(got) != len(want) {
+				t.Fatalf("game %d ply %d: got %v, want %v", g, p, got, want)
+			}
+			for i := range got {
+				if !reflect.DeepEqual(got[i], want[i]) {
+					t.Fatalf("game %d ply %d: got %v, want %v", g, p, got, want)
+				}
+			}
+			captures += len(got)
+
+			//取る手があれば選びやすくして、持ち駒の多い局面まで進める
+			a := all[r.Intn(len(all))]
+			if len(got) > 0 && r.Intn(2) == 0 {
+				a = got[r.Intn(len(got))]
+			}
+			if a.Enemy() != nil && a.Enemy().Type() == King {
+				break //玉の無い側の相手の玉は取らない
+			}
+			b.Action(a)
+		}
+	}
+	if captures < 100 || drops < 1000 || checks == 0 {
+		t.Errorf("not covered: captures=%d drops=%d checks=%d", captures, drops, checks)
+	}
 }

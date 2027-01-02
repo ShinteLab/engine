@@ -2,6 +2,7 @@ package shogi
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -656,6 +657,23 @@ func (b *Board) legalCandidate(checkUchifuzume bool) []*Action {
 // 動かせる箇所を取得(合法手のみ)
 func (b *Board) Candidate() []*Action {
 	return b.legalCandidate(true)
+}
+
+// Captures は Candidate のうち、駒を取る手だけを同じ並びで返す。
+// 打つ手などを作らないので、取る手しか要らない静止探索では Candidate よりずっと速い。
+func (b *Board) Captures() []*Action {
+
+	own := b.camps[b.turn.Index()]
+	if own.typBoards[King].isZero() {
+		return slices.DeleteFunc(b.Candidate(), func(a *Action) bool { return a.Enemy() == nil })
+	}
+
+	captures := own.pseudoCaptures()
+	if len(captures) == 0 {
+		return nil
+	}
+	info := b.computeLegalInfo()
+	return slices.DeleteFunc(captures, func(a *Action) bool { return !info.isLegal(a) })
 }
 
 // 座標にある駒を取得
